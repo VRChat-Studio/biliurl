@@ -319,9 +319,12 @@ class AuditFixesTestCase(unittest.TestCase):
             self.assertEqual(body["artist"], "未知歌手")
             self.assertEqual(body["transLyric"], "")
 
-            # HEAD /play/vrc 正常工作
-            r_head = self.client.head("/play/vrc", params={"id": "987654"}, headers={"User-Agent": "VRChat-Udon"})
-            self.assertEqual(r_head.status_code, 200)
+            # HEAD /play/vrc 与 Accept: audio/* 均应走音频分支 (302) 避免播放器探测误收 JSON
+            with patch.object(UserInteractive, "getDownloadUrl", return_value={"url": "https://cdn.example.com/987654.mp3"}):
+                r_head = self.client.head("/play/vrc", params={"id": "987654"}, headers={"User-Agent": "VRChat-Udon"}, follow_redirects=False)
+                self.assertEqual(r_head.status_code, 302)
+                r_accept = self.client.get("/play/vrc", params={"id": "987654"}, headers={"User-Agent": "GenericClient/1.0", "Accept": "audio/mpeg, audio/*"}, follow_redirects=False)
+                self.assertEqual(r_accept.status_code, 302)
 
             # /play/vrc/cover?id=987654 直接生效且命中 song_info_cache（detail_mock 仅被调用 1 次）
             r_cover = self.client.get("/play/vrc/cover", params={"id": "987654"})

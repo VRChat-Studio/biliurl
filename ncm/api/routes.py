@@ -1258,10 +1258,24 @@ async def play_vrc_main(
     headers = request.headers
     user_agent = headers.get("user-agent", "").lower()
     range_header = headers.get("range")
-    is_player_request = bool(range_header) or any(ua in user_agent for ua in PLAYER_UA_KEYWORDS)
+    accept_header = headers.get("accept", "").lower()
+    # Accept 头明确请求音视频媒体类型（且非浏览器 HTML / JSON 请求）时判定为播放器
+    is_media_accept = (
+        ("audio/" in accept_header or "video/" in accept_header)
+        and "text/html" not in accept_header
+        and "application/json" not in accept_header
+    )
+    # HEAD 探测仅媒体播放器使用（VRCStringDownloader 只发 GET），强制走音频分支避免误返回 JSON
+    is_player_request = (
+        request.method == "HEAD"
+        or bool(range_header)
+        or is_media_accept
+        or any(ua in user_agent for ua in PLAYER_UA_KEYWORDS)
+    )
 
     # 分支 A: 播放器请求 -> 302 重定向到音频直链
     if is_player_request:
+        print(f"🔊 [VRC Player] {request.method} ID={parsed_song_id} | Range={bool(range_header)} | Accept={accept_header[:40]} | UA={user_agent[:60]}")
         cookie = await asyncio.to_thread(load_cookie)
         audio_res = await asyncio.to_thread(UserInteractive.getDownloadUrl, parsed_song_id, level, unblock, cookie)
         mp3_url = (audio_res or {}).get("url")
@@ -1273,12 +1287,13 @@ async def play_vrc_main(
                 headers={
                     "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
                     "Pragma": "no-cache",
-                    "Vary": "User-Agent, Range",
+                    "Vary": "User-Agent, Range, Accept",
                 },
             )
         raise HTTPException(status_code=404, detail="Audio URL Not Found")
 
-    # 分支 B: Udon 脚本请求 -> 更新 IP 会话并返回 JSON 歌词
+    # 分支 B: Udon 脚本 / 浏览器请求 -> 更新 IP 会话并返回 JSON 歌词
+    print(f"📝 [VRC Udon/JSON] {request.method} ID={parsed_song_id} | Accept={accept_header[:40]} | UA={user_agent[:60]}")
     set_ip_session(client_ip, parsed_song_id)
 
     song_name = "未知歌曲"
@@ -1317,7 +1332,7 @@ async def play_vrc_main(
             "Access-Control-Allow-Origin": "*",
             "Cache-Control": "no-store, no-cache, must-revalidate",
             "Pragma": "no-cache",
-            "Vary": "User-Agent, Range",
+            "Vary": "User-Agent, Range, Accept",
         },
     )
 
