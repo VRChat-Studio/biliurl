@@ -1,7 +1,6 @@
 // NCM Video Service - Login Page JavaScript
 // 访问密码登录页面脚本
 
-// Theme management
 function initTheme() {
     const savedTheme = localStorage.getItem('theme') || 'light';
     document.documentElement.setAttribute('data-theme', savedTheme);
@@ -20,6 +19,7 @@ function toggleTheme() {
 function updateThemeIcon(theme) {
     const sunIcon = document.getElementById('sunIcon');
     const moonIcon = document.getElementById('moonIcon');
+    if (!sunIcon || !moonIcon) return;
     if (theme === 'dark') {
         sunIcon.style.display = 'none';
         moonIcon.style.display = 'block';
@@ -29,7 +29,6 @@ function updateThemeIcon(theme) {
     }
 }
 
-// Mouse glow effect for dark mode
 if (window.matchMedia('(pointer: fine)').matches) {
     document.addEventListener('mousemove', (e) => {
         const x = (e.clientX / window.innerWidth) * 100;
@@ -39,7 +38,6 @@ if (window.matchMedia('(pointer: fine)').matches) {
     });
 }
 
-// Form handling
 document.addEventListener('DOMContentLoaded', function() {
     const form = document.getElementById('loginForm');
     const passwordInput = document.getElementById('password');
@@ -67,22 +65,24 @@ document.addEventListener('DOMContentLoaded', function() {
             const response = await fetch('/auth/verify', {
                 method: 'POST',
                 headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'Content-Type': 'application/json',
                 },
-                body: `password=${encodeURIComponent(password)}`
+                body: JSON.stringify({ password })
             });
 
             const data = await response.json();
 
-            if (data.code === 200) {
-                if (data.hash) {
-                    localStorage.setItem('access_hash', data.hash);
+            if (response.ok && data.code === 200) {
+                // 清理旧版静态哈希存储，仅保存当前会话令牌供构建 /video 链接
+                localStorage.removeItem('access_hash');
+                if (data.token) {
+                    sessionStorage.setItem('access_token', data.token);
                 }
-                
+
                 btnText.innerHTML = '<span class="success-icon">✓</span>验证成功';
                 setTimeout(() => {
                     window.location.href = '/';
-                }, 600);
+                }, 400);
             } else {
                 showError(data.message || '密码错误，请重试');
                 submitBtn.disabled = false;

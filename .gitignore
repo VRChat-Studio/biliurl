@@ -1,8 +1,21 @@
+# Local cookies & secrets
 cookie.json
 cookie-guest.json
 cookie.jsona
-.DS_Store
+cookie*.json
+bili_cookie.json
 cookies.pkl
+access_password.json
+sessions.key
+
+# Local databases
+cache.db
+cache.db*
+store.db
+store.db-*
+
+# OS & Editor
+.DS_Store
 
 # Python / venv
 __pycache__/
@@ -10,16 +23,13 @@ __pycache__/
 .venv/
 Lib/
 Scripts/
+.pytest_cache/
 
 # Runtime folders
 temp/
 output/
 cookies/
-
-# Local secrets / local DB
-sessions.key
-store.db
-store.db-*
+video_cache/
 
 test/
 

@@ -267,38 +267,27 @@ async function searchSongs(page = 1) {
     
     try {
         const offset = (page - 1) * pageSize;
-        let data;
-        
-        try {
-            const response = await fetch(`/search?keywords=${encodeURIComponent(keywords)}&limit=${pageSize}&offset=${offset}`);
-            if (!response.ok) throw new Error("API not available");
-            data = await response.json();
-        } catch (e) {
-            console.warn("API fetch failed, utilizing mock data for preview:", e);
-            await new Promise(r => setTimeout(r, 800));
-            data = {
-                code: 200,
-                songs: Array.from({length: 5}, (_, i) => ({
-                    id: 1000 + i,
-                    name: `${keywords} - Demo Song ${i + 1}`,
-                    artist: 'Demo Artist',
-                    mvId: i % 2 === 0 ? 123 : 0,
-                    fee: i % 3 === 0 ? 1 : 0,
-                    picUrl: 'https://p2.music.126.net/6y-UleORITEDbvrOLV0Q8A==/5639395138885805.jpg'
-                }))
-            };
+        const response = await fetch(`/search?keywords=${encodeURIComponent(keywords)}&limit=${pageSize}&offset=${offset}`);
+        if (!response.ok) {
+            throw new Error(`搜索接口返回异常 (${response.status})`);
         }
-        
+        const data = await response.json();
+
         if (data.code === 200 && data.songs && data.songs.length > 0) {
             currentResults = data.songs;
             displayResults(currentResults);
             paginationDiv.style.display = 'flex';
             updatePagination(data.songs.length);
         } else {
-            songListDiv.innerHTML = '<div class="loading-state"><p>No results found.</p></div>';
+            songListDiv.innerHTML = '<div class="loading-state"><p>未找到相关歌曲。</p></div>';
         }
     } catch (error) {
-        songListDiv.innerHTML = `<div class="card" style="color: red; padding: 20px; text-align: center;">Error: ${error.message}</div>`;
+        const errBox = document.createElement('div');
+        errBox.className = 'card';
+        errBox.style.cssText = 'color: #ef4444; padding: 20px; text-align: center;';
+        errBox.textContent = `搜索失败: ${error.message || '网络错误'}`;
+        songListDiv.innerHTML = '';
+        songListDiv.appendChild(errBox);
     } finally {
         isSearching = false;
     }
@@ -330,20 +319,23 @@ function displayResults(songs) {
     
     resultCountSpan.textContent = `${songs.length} results`;
     
-    const html = songs.map(song => {
+    const html = songs.map((song, index) => {
         const hasMv = song.mvId && song.mvId > 0;
         const fee = song.fee || 0;
+        const coverSrc = safeImageUrl(song.picUrl);
+        const safeName = escapeHtml(song.name || '未知歌曲');
+        const safeArtist = escapeHtml(song.artist || '未知歌手');
         
         return `
-            <div class="song-item card" style="margin-bottom: 0;" onclick="selectAndPlay(${song.id}, '${escapeHtml(song.name)}', '${escapeHtml(song.artist)}')">
-                <img src="${song.picUrl}?param=60y60" class="song-cover" alt="cover">
+            <div class="song-item card" style="margin-bottom: 0;" onclick="selectResultByIndex(${index})">
+                ${coverSrc ? `<img src="${escapeHtml(coverSrc)}?param=60y60" class="song-cover" alt="cover" onerror="this.style.display='none'">` : ''}
                 <div class="song-info">
                     <div class="song-name">
-                        ${song.name}
+                        ${safeName}
                         ${hasMv ? '<span class="badge badge-mv">MV</span>' : ''}
                         ${fee === 1 ? '<span class="badge badge-vip">VIP</span>' : ''}
                     </div>
-                    <div class="song-meta">${song.artist}</div>
+                    <div class="song-meta">${safeArtist}</div>
                 </div>
                 <div class="play-icon">
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M8 5V19L19 12L8 5Z"/></svg>
@@ -356,8 +348,51 @@ function displayResults(songs) {
 }
 
 function escapeHtml(text) {
-    if (!text) return '';
-    return text.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+    if (text === null || text === undefined) return '';
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function safeImageUrl(url) {
+    if (!url || typeof url !== 'string') return '';
+    try {
+        const parsed = new URL(url, window.location.origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return parsed.href.split('?')[0];
+        }
+    } catch (e) {
+        return '';
+    }
+    return '';
+}
+
+function getAccessToken() {
+    return sessionStorage.getItem('access_token') || '';
+}
+
+async function copyTextToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+}
+
+async function selectResultByIndex(index) {
+    const song = currentResults[index];
+    if (!song) return;
+    await playSong(song.id, song.name || '未知歌曲', song.artist || '未知歌手');
 }
 
 async function selectAndPlay(id, name, artist) {
@@ -379,9 +414,9 @@ async function playSong(id, name, artist) {
         level: level
     });
     
-    const accessHash = localStorage.getItem('access_hash') || getCookie('access_password');
-    if (accessHash) {
-        params.append('access_hash', accessHash);
+    const accessToken = getAccessToken();
+    if (accessToken) {
+        params.append('access_token', accessToken);
     }
     
     // Add user parameter
@@ -422,12 +457,13 @@ async function playSong(id, name, artist) {
     videoPlayerDiv.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-function copyApiUrl() {
+async function copyApiUrl(ev) {
     const apiUrlInput = document.getElementById('apiUrl');
-    apiUrlInput.select();
-    document.execCommand('copy');
+    await copyTextToClipboard(apiUrlInput.value);
     
-    const btn = event.currentTarget || event.target;
+    const evt = ev || window.event;
+    const btn = evt && (evt.currentTarget || evt.target);
+    if (!btn) return;
     const originalText = btn.textContent;
     btn.textContent = 'Copied!';
     btn.style.background = '#000';
@@ -440,12 +476,13 @@ function copyApiUrl() {
     }, 2000);
 }
 
-function copyUserUrl() {
+async function copyUserUrl(ev) {
     const userUrlInput = document.getElementById('userUrl');
-    userUrlInput.select();
-    document.execCommand('copy');
+    await copyTextToClipboard(userUrlInput.value);
     
-    const btn = event.currentTarget || event.target;
+    const evt = ev || window.event;
+    const btn = evt && (evt.currentTarget || evt.target);
+    if (!btn) return;
     const originalText = btn.textContent;
     btn.textContent = 'Copied!';
     btn.style.background = '#0070f3';
@@ -464,11 +501,11 @@ function updateUserQuickUrl() {
     const userUrlInput = document.getElementById('userUrl');
     
     if (user) {
-        const accessHash = localStorage.getItem('access_hash') || getCookie('access_password');
+        const accessToken = getAccessToken();
         const params = new URLSearchParams();
         params.append('user', user);
-        if (accessHash) {
-            params.append('access_hash', accessHash);
+        if (accessToken) {
+            params.append('access_token', accessToken);
         }
         
         const userUrl = window.location.origin + `/video?${params.toString()}`;
@@ -681,7 +718,11 @@ async function sendSMSCode() {
     
     try {
         sendBtn.disabled = true;
-        const response = await fetch(`/login/sms/send?phone=${phone}`, { method: 'POST' });
+        const response = await fetch('/login/sms/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone })
+        });
         const data = await response.json();
         
         if (data.code === 200) {
@@ -718,7 +759,11 @@ async function verifySMSLogin() {
     }
     
     try {
-        const response = await fetch(`/login/sms/verify?phone=${phone}&captcha=${captcha}`, { method: 'POST' });
+        const response = await fetch('/login/sms/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone, captcha })
+        });
         const data = await response.json();
         
         if (data.code === 200) {
@@ -746,7 +791,11 @@ async function passwordLogin() {
     }
     
     try {
-        const response = await fetch(`/login/password?phone=${phone}&password=${password}`, { method: 'POST' });
+        const response = await fetch('/login/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone, password })
+        });
         const data = await response.json();
         
         if (data.code === 200) {
@@ -773,7 +822,11 @@ async function importCookie() {
     }
     
     try {
-        const response = await fetch(`/cookie/import?cookie=${encodeURIComponent(cookie)}`, { method: 'POST' });
+        const response = await fetch('/cookie/import', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cookie })
+        });
         const data = await response.json();
         
         if (data.code === 200) {
@@ -797,7 +850,7 @@ async function logout() {
     }
     
     try {
-        const response = await fetch('/logout');
+        const response = await fetch('/logout', { method: 'POST' });
         const data = await response.json();
         
         if (data.code === 200 || data.code === -1) {
@@ -867,23 +920,23 @@ async function changeAccessPassword() {
             resultDiv.style.background = '#d1fae5';
             resultDiv.style.border = '2px solid #059669';
             resultDiv.style.display = 'block';
-            
-            if (data.hash) {
-                newHashValue.value = data.hash;
-                newHashDisplay.style.display = 'block';
-                localStorage.setItem('access_hash', data.hash);
-            }
+            newHashDisplay.style.display = 'none';
             
             document.getElementById('currentPasswordForChange').value = '';
             document.getElementById('newPasswordInput').value = '';
             document.getElementById('confirmPasswordInput').value = '';
             
-            alert('✅ 访问密码修改成功！\n\n新密码已生效。\n5秒后将自动跳转到登录页面。');
+            sessionStorage.removeItem('access_token');
+            localStorage.removeItem('access_hash');
             
-            setTimeout(() => {
-                document.cookie = 'access_password=; path=/; max-age=0';
+            alert('✅ 访问密码修改成功！\n\n所有历史会话已失效，3秒后将自动跳转到登录页面。');
+            
+            setTimeout(async () => {
+                try {
+                    await fetch('/auth/logout', { method: 'POST' });
+                } catch (e) {}
                 window.location.href = '/';
-            }, 5000);
+            }, 3000);
         } else {
             messageP.textContent = '❌ ' + (data.message || '修改失败');
             messageP.style.color = '#dc2626';
@@ -904,36 +957,44 @@ async function changeAccessPassword() {
 
 async function loadApiHash() {
     try {
-        const password = getCookie('access_password');
-        if (!password) {
+        const response = await fetch('/auth/check');
+        if (!response.ok) {
+            sessionStorage.removeItem('access_token');
+            localStorage.removeItem('access_hash');
+            window.location.href = '/';
             return;
         }
-        
-        const response = await fetch('/auth/verify', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-            },
-            body: `password=${encodeURIComponent(password)}`
-        });
-        
-        const data = await response.json();
-        if (data.code === 200 && data.hash) {
-            document.getElementById('apiHashValue').value = data.hash;
-            document.getElementById('apiHashDisplay').style.display = 'block';
-            localStorage.setItem('access_hash', data.hash);
+        const token = getAccessToken();
+        if (token) {
+            const hashInput = document.getElementById('apiHashValue');
+            const displayBox = document.getElementById('apiHashDisplay');
+            if (hashInput && displayBox) {
+                hashInput.value = token;
+                displayBox.style.display = 'block';
+            }
         }
     } catch (error) {
-        console.error('加载API Hash失败:', error);
+        console.error('检查会话状态失败:', error);
     }
 }
 
-function copyApiHash() {
+async function authLogout() {
+    try {
+        await fetch('/auth/logout', { method: 'POST' });
+    } finally {
+        sessionStorage.removeItem('access_token');
+        localStorage.removeItem('access_hash');
+        window.location.href = '/';
+    }
+}
+
+async function copyApiHash(ev) {
     const hashInput = document.getElementById('apiHashValue');
-    hashInput.select();
-    document.execCommand('copy');
+    await copyTextToClipboard(hashInput.value);
     
-    const btn = event.target;
+    const evt = ev || window.event;
+    const btn = evt && (evt.currentTarget || evt.target);
+    if (!btn) return;
     const originalText = btn.textContent;
     btn.textContent = '✓ 已复制';
     btn.style.background = '#10b981';
@@ -996,24 +1057,27 @@ function displayPlaylistSongs(songs) {
     const html = songs.map((song, index) => {
         const artists = song.ar?.map(ar => ar.name).join(', ') || '未知';
         const album = song.al?.name || '未知专辑';
-        const picUrl = song.al?.picUrl || '';
+        const picUrl = safeImageUrl(song.al?.picUrl || '');
         const hasMv = song.mv && song.mv > 0;
         const fee = song.fee || 0;
-        const isVip = fee === 1; // 1: VIP Song
+        const isVip = fee === 1;
+        const safeName = escapeHtml(song.name || '未知歌曲');
+        const safeArtists = escapeHtml(artists);
+        const safeAlbum = escapeHtml(album);
 
         return `
-            <div class="song-item card" style="margin-bottom: 0;" onclick="handlePlaylistSongClick(event, ${song.id}, '${escapeHtml(song.name)}', '${escapeHtml(artists)}')">
+            <div class="song-item card" style="margin-bottom: 0;" onclick="selectPlaylistSongByIndex(${index})">
                 <div class="song-number">${index + 1}</div>
                 
-                <img src="${picUrl}?param=60y60" class="song-cover" alt="cover" onerror="this.style.display='none'">
+                ${picUrl ? `<img src="${escapeHtml(picUrl)}?param=60y60" class="song-cover" alt="cover" onerror="this.style.display='none'">` : ''}
                 
                 <div class="song-info">
                     <div class="song-name">
-                        ${song.name}
+                        ${safeName}
                         ${hasMv ? '<span class="badge badge-mv">MV</span>' : ''}
                         ${isVip ? '<span class="badge badge-vip">VIP</span>' : ''}
                     </div>
-                    <div class="song-meta">${artists} • ${album}</div>
+                    <div class="song-meta">${safeArtists} • ${safeAlbum}</div>
                 </div>
                 
                 <div class="play-icon">
@@ -1024,6 +1088,13 @@ function displayPlaylistSongs(songs) {
     }).join('');
 
     listDiv.innerHTML = html;
+}
+
+function selectPlaylistSongByIndex(index) {
+    const song = currentPlaylistSongs[index];
+    if (!song) return;
+    const artists = song.ar?.map(ar => ar.name).join(', ') || '未知歌手';
+    playSong(song.id, song.name || '未知歌曲', artists);
 }
 
 function handlePlaylistSongClick(event, id, name, artist) {
