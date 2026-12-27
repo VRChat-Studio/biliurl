@@ -89,14 +89,47 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
             post(|State(m): State<Arc<MockUpstreamState>>, body: String| async move {
                 let mut song_id: i64 = 123456;
                 let mut unblock = false;
+                let mut has_legacy_source = false;
                 for (k, v) in form_urlencoded::parse(body.as_bytes()) {
                     if k == "id" {
                         song_id = v.parse().unwrap_or(123456);
                     } else if k == "unblock" {
                         unblock = v == "true";
+                    } else if k == "source" && (v.contains("migu") || v.contains("qq")) {
+                        has_legacy_source = true;
                     }
                 }
+                assert!(
+                    !has_legacy_source,
+                    "song/url/v1 must not send legacy incompatible source=migu,qq"
+                );
                 let base = m.base_url.lock().unwrap().clone();
+
+                if song_id == 778899 {
+                    if !unblock {
+                        return Json(json!({
+                            "code": 200,
+                            "data": [{
+                                "id": song_id,
+                                "url": "https://m702.music.126.net/trial_30s.mp3?vuutv=abc",
+                                "level": "standard",
+                                "fee": 1,
+                                "freeTrialInfo": {"fragmentType": -1, "start": 0, "end": 30},
+                                "time": 30040
+                            }]
+                        }));
+                    }
+                    return Json(json!({
+                        "code": 200,
+                        "data": [{
+                            "id": song_id,
+                            "url": "https://ak-hk.stream.music.joox.com/full.mp3?vkey=XYZ&amp;hdnts=exp=999",
+                            "level": "standard",
+                            "freeTrialInfo": "null",
+                            "fee": 0
+                        }]
+                    }));
+                }
 
                 if m.song_url_dirty_and_grey.load(Ordering::SeqCst) {
                     if !unblock {
@@ -1286,6 +1319,38 @@ async fn test_14_b23_short_link_ssrf_grey_unlock_and_cached_video_range() {
     assert_eq!(grey_json["success"], json!(true));
     assert_eq!(grey_json["is_grey_unlocked"], json!(true));
     assert_eq!(grey_json["url"], json!("https://unlocked.example.com/445566.mp3"));
+
+    // 3b. VIP 30s freeTrialInfo triggers unblock, decodes &amp;, and preserves vkey/hdnts without &_t
+    env.mock
+        .song_url_dirty_and_grey
+        .store(false, Ordering::SeqCst);
+    let r_vip = env
+        .send(
+            Request::get("/resolve?id=778899")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_vip.status(), StatusCode::OK);
+    let vip_json = resp_json(r_vip).await;
+    assert_eq!(vip_json["success"], json!(true));
+    assert_eq!(
+        vip_json["url"],
+        json!("https://ak-hk.stream.music.joox.com/full.mp3?vkey=XYZ&hdnts=exp=999")
+    );
+    let r_vip_vrc = env
+        .send(
+            Request::get("/play/vrc?id=778899")
+                .header(header::USER_AGENT, "NSPlayer/12.0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_vip_vrc.status(), StatusCode::FOUND);
+    assert_eq!(
+        r_vip_vrc.headers().get(header::LOCATION).unwrap(),
+        "https://ak-hk.stream.music.joox.com/full.mp3?vkey=XYZ&hdnts=exp=999"
+    );
 
     // 4. Cached MP4 Range 206 streaming + /video/cache/info (no server path leaked) + /video/cache/clear
     let token = env.login("TestInitPass123!").await;

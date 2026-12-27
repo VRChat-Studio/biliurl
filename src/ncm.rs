@@ -471,6 +471,22 @@ impl NcmClient {
         resp.json::<Value>().await.ok()
     }
 
+    fn sanitize_audio_url(raw: &str) -> Option<String> {
+        let cleaned = raw.trim().replace("&amp;", "&");
+        if cleaned.is_empty() || cleaned.contains("1325645003.mp3") {
+            None
+        } else {
+            Some(cleaned)
+        }
+    }
+
+    fn is_free_trial(song_info: &Value) -> bool {
+        matches!(
+            song_info.get("freeTrialInfo"),
+            Some(Value::Object(map)) if !map.is_empty()
+        )
+    }
+
     async fn fetch_song_url_v1(
         &self,
         song_id: i64,
@@ -488,9 +504,6 @@ impl NcmClient {
         ];
         if let Some(c) = cookie.filter(|s| !s.is_empty()) {
             form.push(("cookie".to_string(), ensure_os_pc(c)));
-        }
-        if unblock {
-            form.push(("source".to_string(), "migu,qq".to_string()));
         }
 
         let ts = now_millis().to_string();
@@ -523,14 +536,18 @@ impl NcmClient {
             return None;
         }
         match data.get("data") {
-            Some(Value::String(s)) if !s.is_empty() => Some((s.clone(), "grey_unlocked".to_string())),
+            Some(Value::String(s)) => {
+                let cleaned = Self::sanitize_audio_url(s)?;
+                Some((cleaned, "grey_unlocked".to_string()))
+            }
             Some(Value::Object(map)) => {
-                let u = map.get("url").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+                let u = map.get("url").and_then(Value::as_str)?;
+                let cleaned = Self::sanitize_audio_url(u)?;
                 let lvl = map
                     .get("type")
                     .and_then(Value::as_str)
                     .unwrap_or("grey_unlocked");
-                Some((u.to_string(), lvl.to_string()))
+                Some((cleaned, lvl.to_string()))
             }
             _ => None,
         }
@@ -544,7 +561,8 @@ impl NcmClient {
         }
     }
 
-    /// Fetch download URL with dirty-read ID check, grey placeholder detection, unblock/migu retry, and `song/url/match` fallback.
+    /// Fetch download URL with dirty-read ID check, VIP 30s trial detection, grey placeholder detection,
+    /// `song/url/v1?unblock=true` retry, and `song/url/match` fallback.
     pub async fn get_download_url(
         &self,
         song_id: i64,
@@ -565,6 +583,8 @@ impl NcmClient {
         };
 
         let mut download_url: Option<String> = None;
+        let mut fallback_trial_url: Option<String> = None;
+        let mut fallback_trial_info: Option<Value> = None;
         let mut song_info = Value::Object(serde_json::Map::new());
 
         if let Some(first) = data
@@ -577,73 +597,45 @@ impl NcmClient {
             let raw_url = first
                 .get("url")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
 
             if !Self::json_id_matches(first.get("id"), song_id) {
                 warn!("Dirty-read ID mismatch: requested {song_id}, got {:?}", first.get("id"));
                 download_url = None;
-            } else {
-                download_url = raw_url;
-            }
-
-            let is_grey = match download_url.as_deref() {
-                None => true,
-                Some(u) if u.contains("1325645003.mp3") => {
+            } else if let Some(u) = raw_url {
+                if u.contains("1325645003.mp3") {
                     warn!("Detected grey placeholder URL (1325645003.mp3) for song {song_id}");
-                    true
-                }
-                _ => false,
-            };
-
-            if is_grey {
-                let retry_data = if !unblock {
-                    self.fetch_song_url_v1(song_id, level, true, None).await.ok()
-                } else {
-                    let ts = now_millis().to_string();
-                    let url = format!("{}song/url/v1", self.api_base_url);
-                    match self
-                        .http
-                        .get(&url)
-                        .query(&[
-                            ("id", song_id.to_string()),
-                            ("level", "standard".to_string()),
-                            ("unblock", "true".to_string()),
-                            ("source", "migu".to_string()),
-                            ("timestamp", ts),
-                        ])
-                        .timeout(Duration::from_secs(15))
-                        .send()
-                        .await
-                    {
-                        Ok(r) => r.json::<Value>().await.ok(),
-                        Err(_) => None,
-                    }
-                };
-
-                if let Some(rd) = retry_data {
-                    data = rd;
-                    if let Some(first_retry) = data
-                        .get("data")
-                        .and_then(Value::as_array)
-                        .and_then(|arr| arr.first())
-                        .cloned()
-                    {
-                        song_info = first_retry.clone();
-                        if Self::json_id_matches(first_retry.get("id"), song_id) {
-                            download_url = first_retry
-                                .get("url")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty() && !s.contains("1325645003.mp3"))
-                                .map(str::to_string);
-                        } else {
-                            download_url = None;
-                        }
-                    } else {
-                        download_url = None;
-                    }
-                } else {
                     download_url = None;
+                } else if Self::is_free_trial(&first) {
+                    warn!("Detected VIP 30s free-trial URL for song {song_id}; triggering unblock");
+                    fallback_trial_url = Self::sanitize_audio_url(u);
+                    fallback_trial_info = Some(first.clone());
+                    download_url = None;
+                } else {
+                    download_url = Self::sanitize_audio_url(u);
+                }
+            }
+        }
+
+        if download_url.is_none() && !unblock {
+            if let Ok(rd) = self.fetch_song_url_v1(song_id, level, true, None).await {
+                data = rd;
+                if let Some(first_retry) = data
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .cloned()
+                {
+                    song_info = first_retry.clone();
+                    if Self::json_id_matches(first_retry.get("id"), song_id)
+                        && !Self::is_free_trial(&first_retry)
+                    {
+                        download_url = first_retry
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .and_then(Self::sanitize_audio_url);
+                    }
                 }
             }
         }
@@ -668,6 +660,22 @@ impl NcmClient {
                 "url": grey_url,
                 "raw": {"source": "grey_api"},
                 "is_grey_unlocked": true,
+            });
+        }
+
+        if let Some(trial_url) = fallback_trial_url {
+            warn!("All unblock sources failed for VIP song {song_id}; falling back to 30s preview");
+            let info = fallback_trial_info.unwrap_or(song_info);
+            let lvl = info
+                .get("level")
+                .and_then(Value::as_str)
+                .unwrap_or("standard");
+            return json!({
+                "success": true,
+                "level": lvl,
+                "url": trial_url,
+                "raw": info,
+                "is_trial": true,
             });
         }
 
