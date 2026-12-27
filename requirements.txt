@@ -1,6 +1,0 @@
-requests
-Pillow
-qrcode
-fastapi
-uvicorn
-python-multipart

@@ -1,4 +1,10 @@
-# Local cookies & secrets
+# Rust build artifacts
+/target/
+biliurl-server
+biliurl-server.exe
+
+# Local env & cookies / secrets
+.env
 cookie.json
 cookie-guest.json
 cookie.jsona
