@@ -1,166 +1,184 @@
-from fastapi import APIRouter, HTTPException, Query, Response, BackgroundTasks, Cookie, Header, Form, Request
-from fastapi.responses import JSONResponse, RedirectResponse, FileResponse, HTMLResponse, StreamingResponse, PlainTextResponse
-from fastapi.staticfiles import StaticFiles
-import requests
-import os
-import time
-import base64
 import asyncio
-from concurrent.futures import ThreadPoolExecutor, Executor
-from pathlib import Path
-from urllib.parse import quote
+import base64
+from collections import deque
+from concurrent.futures import Executor, ThreadPoolExecutor
+from datetime import datetime
+from io import BytesIO
+import os
+import re
+import shutil
 import threading
-from typing import Optional
-from datetime import datetime, timedelta
-from ncm.core.login import LoginProtocol
-from ncm.core.music import UserInteractive
-from ncm.core.lyrics import process_lyrics_matching
-from ncm.core.video import VideoGenerator
-from ncm.utils.cookie import load_cookie, save_cookie
-from ncm.utils.database import db
-from ncm.utils.access_password import AccessPasswordManager
-from ncm.api.web_ui import get_web_ui_html, get_login_page_html, STATIC_DIR
+import time
+from typing import Any, Deque, Dict, Optional, Tuple
+from urllib.parse import parse_qsl, urlencode, urlparse
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+import requests
+
 from core.bili import BiliLogin, BiliVideo
 from core.bili_cookie import BiliCookieManager
+from ncm import config as ncm_config
+from ncm.api.web_ui import STATIC_DIR, get_login_page_html, get_web_ui_html
+from ncm.core.login import LoginProtocol
+from ncm.core.lyrics import process_lyrics_matching
+from ncm.core.music import UserInteractive
+from ncm.core.video import VideoGenerator
+from ncm.utils.access_password import AccessPasswordManager
+from ncm.utils.cookie import CookieManager, load_cookie, save_cookie
+from ncm.utils.database import db
 
 router = APIRouter()
 login_handler: Optional[LoginProtocol] = None
 bili_login_handler: Optional[BiliLogin] = None
 bili_video_handler: Optional[BiliVideo] = None
-API_BASE_URL = "http://localhost:3002/"
 
-# 用户绑定的ID和MV参数存储 (内存缓存)
-# 格式: {"user": {"id": 123, "mv": True}}
-user_id_bindings = {}
-
-
-# 静态文件目录路径（用于挂载）
 STATIC_FILES_DIR = STATIC_DIR
 
-# 动态线程池管理器
-class DynamicThreadPoolManager(Executor):
-    """动态线程池管理器 - 根据任务数量自动扩展和收缩"""
-    
-    def __init__(self, min_workers: int = 2, max_workers: Optional[int] = None, idle_timeout: int = 60):
-        """
-        初始化动态线程池管理器
-        
-        参数:
-            min_workers: 最小保留的工作线程数（默认2个）
-            max_workers: 最大工作线程数（默认为CPU核心数）
-            idle_timeout: 空闲超时时间（秒），超过此时间后收缩到最小线程数（默认60秒）
-        """
-        import multiprocessing
-        self.min_workers = min_workers
-        self.max_workers = max_workers or multiprocessing.cpu_count()
-        self.idle_timeout = idle_timeout
-        
-        # 初始化为最小线程数
-        self._current_workers = min_workers
-        self._executor = ThreadPoolExecutor(max_workers=min_workers, thread_name_prefix="VideoGen")
-        
-        # 任务计数器和锁
-        self._active_tasks = 0
-        self._total_submitted_tasks = 0
+SESSION_COOKIE_NAME = "access_token"
+LEGACY_COOKIE_NAME = "access_password"
+
+# ==================== 内存状态缓存（线程安全 + 上限 + TTL） ====================
+MAX_CACHE_ENTRIES = 10_000
+IP_SESSION_TTL = 600          # 10 分钟
+USER_BINDING_TTL = 24 * 3600  # 24 小时
+
+_user_binding_lock = threading.Lock()
+# 格式: {"user": {"id": 123, "mv": True, "time": 1700000000.0}}
+user_id_bindings: Dict[str, Dict[str, Any]] = {}
+
+_ip_session_lock = threading.Lock()
+# 格式: {"1.2.3.4": {"id": 123456, "time": 1700000000.0}}
+ip_session_cache: Dict[str, Dict[str, Any]] = {}
+
+# VRChat / 移动端 / 播放器 User-Agent 关键词
+PLAYER_UA_KEYWORDS = (
+    "nsplayer",
+    "wmfsdk",
+    "lav",
+    "lavf",
+    "altstream",
+    "unityvideo",
+    "exoplayer",
+    "avpro",
+    "vlc",
+    "stagefright",
+    "ffmpeg",
+    "yt-dlp",
+    "gstreamer",
+    "mpv",
+    "applecoremedia",
+)
+
+# 带签名/鉴权参数的查询键，命中时不附加 _t 防缓存参数
+SIGNATURE_QUERY_KEYS = frozenset({
+    "sign",
+    "sig",
+    "signature",
+    "token",
+    "expires",
+    "expire",
+    "auth_key",
+    "wssecret",
+    "wstime",
+    "x-amz-signature",
+    "x-oss-signature",
+    "x-cos-signature",
+    "key",
+    "e",
+    "h",
+})
+
+BVID_PATTERN = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
+B23_SHORT_URL_PATTERN = re.compile(r"(?:https?://)?(?:www\.)?b23\.tv/[0-9A-Za-z]+", re.IGNORECASE)
+
+
+# ==================== 内存限流器 ====================
+class InMemoryRateLimiter:
+    """线程安全的滑动窗口 IP 限流器"""
+
+    def __init__(self, max_keys: int = 10_000):
         self._lock = threading.Lock()
-        
-        # 最后活动时间
+        self._records: Dict[Tuple[str, str], Deque[float]] = {}
+        self._max_keys = max_keys
+
+    def allow(self, scope: str, key: str, limit: int, window_seconds: int) -> bool:
+        now = time.time()
+        cutoff = now - window_seconds
+        bucket_key = (scope, key)
+        with self._lock:
+            if len(self._records) > self._max_keys:
+                # 清理过期空桶或最旧桶
+                for k in list(self._records.keys()):
+                    dq = self._records[k]
+                    while dq and dq[0] <= cutoff:
+                        dq.popleft()
+                    if not dq:
+                        del self._records[k]
+                if len(self._records) > self._max_keys:
+                    for k in list(self._records.keys())[: len(self._records) - self._max_keys]:
+                        del self._records[k]
+
+            dq = self._records.setdefault(bucket_key, deque())
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                return False
+            dq.append(now)
+            return True
+
+    def reset(self) -> None:
+        with self._lock:
+            self._records.clear()
+
+
+rate_limiter = InMemoryRateLimiter()
+
+
+# ==================== 有界线程池管理器 ====================
+class BoundedVideoExecutor(Executor):
+    """有界线程池封装（替代失控的动态换池实现）"""
+
+    def __init__(self, max_workers: Optional[int] = None):
+        self.max_workers = max(1, max_workers or ncm_config.VIDEO_MAX_WORKERS)
+        self._executor = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="VideoGen")
+        self._lock = threading.Lock()
+        self._active_tasks = 0
+        self._total_submitted = 0
         self._last_activity_time = datetime.now()
-        
-        # 监控线程
-        self._monitor_thread = None
-        self._running = True
-        self._start_monitor()
-        
-        print(f"🚀 动态线程池已初始化: 初始 {min_workers} 个线程, 最大 {self.max_workers} 个线程, 空闲超时 {idle_timeout}秒")
-    
+
     def submit(self, fn, *args, **kwargs):
-        """提交任务到线程池"""
         with self._lock:
             self._active_tasks += 1
-            self._total_submitted_tasks += 1
+            self._total_submitted += 1
             self._last_activity_time = datetime.now()
-            
-            # 检查是否需要扩展线程池
-            if self._active_tasks > self._current_workers and self._current_workers < self.max_workers:
-                self._expand_pool()
-        
-        # 包装任务以便在完成时更新计数器
-        def wrapped_task():
+
+        def wrapped():
             try:
-                result = fn(*args, **kwargs)
-                return result
+                return fn(*args, **kwargs)
             finally:
                 with self._lock:
                     self._active_tasks -= 1
                     self._last_activity_time = datetime.now()
-        
-        return self._executor.submit(wrapped_task)
-    
-    def _expand_pool(self):
-        """扩展线程池（需要在锁内调用）"""
-        new_workers = min(self._current_workers + 1, self.max_workers)
-        if new_workers > self._current_workers:
-            print(f"📈 扩展线程池: {self._current_workers} -> {new_workers} 个线程 (活跃任务: {self._active_tasks})")
-            
-            # 创建新的线程池
-            old_executor = self._executor
-            self._executor = ThreadPoolExecutor(max_workers=new_workers, thread_name_prefix="VideoGen")
-            self._current_workers = new_workers
-            
-            # 优雅关闭旧线程池（不等待，让任务自然完成）
-            old_executor.shutdown(wait=False)
-    
-    def _shrink_pool(self):
-        """收缩线程池到最小值（需要在锁内调用）"""
-        if self._current_workers > self.min_workers:
-            print(f"📉 收缩线程池: {self._current_workers} -> {self.min_workers} 个线程 (空闲超时)")
-            
-            # 创建新的线程池
-            old_executor = self._executor
-            self._executor = ThreadPoolExecutor(max_workers=self.min_workers, thread_name_prefix="VideoGen")
-            self._current_workers = self.min_workers
-            
-            # 优雅关闭旧线程池
-            old_executor.shutdown(wait=False)
-    
-    def _start_monitor(self):
-        """启动监控线程，定期检查是否需要收缩线程池"""
-        def monitor():
-            while self._running:
-                time.sleep(10)  # 每10秒检查一次
-                
-                with self._lock:
-                    # 如果没有活跃任务且超过空闲超时时间，收缩线程池
-                    if self._active_tasks == 0:
-                        idle_time = (datetime.now() - self._last_activity_time).total_seconds()
-                        if idle_time >= self.idle_timeout and self._current_workers > self.min_workers:
-                            self._shrink_pool()
-        
-        self._monitor_thread = threading.Thread(target=monitor, daemon=True, name="PoolMonitor")
-        self._monitor_thread.start()
-    
-    def get_status(self) -> dict:
-        """获取线程池状态信息"""
+
+        return self._executor.submit(wrapped)
+
+    def get_status(self) -> Dict[str, Any]:
         with self._lock:
-            idle_time = (datetime.now() - self._last_activity_time).total_seconds()
+            idle_seconds = (datetime.now() - self._last_activity_time).total_seconds()
             return {
-                "current_workers": self._current_workers,
-                "min_workers": self.min_workers,
                 "max_workers": self.max_workers,
                 "active_tasks": self._active_tasks,
-                "total_submitted": self._total_submitted_tasks,
-                "idle_seconds": round(idle_time, 2)
+                "total_submitted": self._total_submitted,
+                "idle_seconds": round(idle_seconds, 2),
             }
-    
-    def shutdown(self, wait=True, *, cancel_futures=False):
-        """关闭线程池"""
-        self._running = False
-        if self._executor:
-            self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
 
-# 创建动态线程池管理器
-video_executor = DynamicThreadPoolManager(min_workers=2, idle_timeout=60)
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False):
+        self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+video_executor = BoundedVideoExecutor()
+
 
 def init_login_handler():
     global login_handler, bili_login_handler, bili_video_handler
@@ -168,391 +186,756 @@ def init_login_handler():
     bili_login_handler = BiliLogin()
     bili_video_handler = BiliVideo()
 
-def retry_request(func, *args, max_retries=5, timeout=10, **kwargs):
-    """
-    重试机制包装器
-    
-    参数:
-        func: 要执行的函数
-        max_retries: 最大重试次数
-        timeout: 超时时间（秒）
-        *args, **kwargs: 传递给func的参数
-    
-    返回:
-        函数执行结果
-    """
-    last_error = None
-    for attempt in range(max_retries):
+
+def _ensure_login_handler() -> LoginProtocol:
+    global login_handler
+    if login_handler is None:
+        login_handler = LoginProtocol()
+    return login_handler
+
+
+def _ensure_bili_login_handler() -> BiliLogin:
+    global bili_login_handler
+    if bili_login_handler is None:
+        bili_login_handler = BiliLogin()
+    return bili_login_handler
+
+
+def _ensure_bili_video_handler() -> BiliVideo:
+    global bili_video_handler
+    if bili_video_handler is None:
+        bili_video_handler = BiliVideo()
+    return bili_video_handler
+
+
+# ==================== 通用安全与校验工具 ====================
+def get_real_ip(request: Request) -> str:
+    """统一的 IP 提取逻辑，防止 request.client 为 None 崩溃"""
+    headers = request.headers
+    cf_ip = headers.get("cf-connecting-ip")
+    if cf_ip and cf_ip.strip():
+        return cf_ip.strip()[:64]
+    xff = headers.get("x-forwarded-for")
+    if xff and xff.strip():
+        return xff.split(",")[0].strip()[:64]
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _is_cookie_secure(request: Request) -> bool:
+    cfg = ncm_config.NCM_COOKIE_SECURE
+    if cfg in ("1", "true", "yes"):
+        return True
+    if cfg in ("0", "false", "no"):
+        return False
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or forwarded_proto == "https"
+
+
+def _extract_session_token(request: Request) -> Optional[str]:
+    """从 Authorization Header / Query(access_token, access_hash) / Cookie 提取会话令牌"""
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        tok = auth_header[7:].strip()
+        if tok:
+            return tok
+
+    query_tok = request.query_params.get("access_token") or request.query_params.get("access_hash")
+    if query_tok:
+        return query_tok.strip()
+
+    cookie_tok = request.cookies.get(SESSION_COOKIE_NAME) or request.cookies.get(LEGACY_COOKIE_NAME)
+    if cookie_tok:
+        return cookie_tok.strip()
+
+    return None
+
+
+def verify_access_session(request: Request) -> bool:
+    token = _extract_session_token(request)
+    return AccessPasswordManager.verify_session(token)
+
+
+async def require_admin(request: Request) -> str:
+    """管理接口强制鉴权依赖"""
+    token = _extract_session_token(request)
+    if not token or not AccessPasswordManager.verify_session(token):
+        raise HTTPException(status_code=401, detail="未授权，请先登录")
+    return token
+
+
+def validate_level(level: str) -> str:
+    if level not in ncm_config.ALLOWED_AUDIO_LEVELS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"无效的音质等级 '{level}'，允许值: {', '.join(sorted(ncm_config.ALLOWED_AUDIO_LEVELS))}",
+        )
+    return level
+
+
+def validate_gpu_device(gpu_device: Optional[str]) -> Optional[str]:
+    if gpu_device is None or gpu_device == "":
+        return None
+    if not ncm_config.GPU_DEVICE_PATTERN.match(gpu_device):
+        raise HTTPException(status_code=400, detail="非法的 gpu_device 参数，必须符合 /dev/dri/renderD<数字>")
+    return gpu_device
+
+
+async def _extract_body_fields(request: Request, *fields: str) -> Dict[str, Optional[str]]:
+    """同时支持 JSON Body 与 Form Body（拒绝从 URL Query 读取敏感凭据）"""
+    content_type = (request.headers.get("content-type") or "").lower()
+    data: Dict[str, Any] = {}
+    if "application/json" in content_type:
         try:
-            if attempt > 0:
-                wait_time = min(2 ** attempt, 5)  # 指数退避，最多5秒
-                print(f"🔄 重试第 {attempt + 1}/{max_retries} 次，等待 {wait_time}秒...")
-                time.sleep(wait_time)
-            
-            # 如果是 requests 请求，添加 timeout
-            if func == requests.get or func == requests.post:
-                kwargs.setdefault('timeout', timeout)
-            
-            result = func(*args, **kwargs)
-            return result
-            
-        except (requests.Timeout, requests.ConnectionError, requests.RequestException) as e:
-            last_error = e
-            print(f"⚠️ 请求失败 (尝试 {attempt + 1}/{max_retries}): {type(e).__name__} - {str(e)[:100]}")
-            if attempt == max_retries - 1:
-                raise Exception(f"请求失败，已重试 {max_retries} 次: {str(last_error)}")
-        except Exception as e:
-            # 其他异常直接抛出，不重试
-            raise e
-
-def extract_song_id_from_url(url_or_id: str) -> str:
-    """
-    从网易云音乐链接或纯ID中提取歌曲ID
-    
-    支持的格式：
-    - 纯数字ID: "483242395"
-    - 完整URL: "https://music.163.com/song?id=483242395&userid=1646867891"
-    - 简化URL: "music.163.com/song?id=483242395"
-    - 移动端URL: "https://music.163.com/#/song?id=483242395"
-    
-    参数:
-        url_or_id: URL字符串或纯ID
-    
-    返回:
-        提取的歌曲ID字符串，如果无法提取则返回原值
-    """
-    import re
-    from urllib.parse import urlparse, parse_qs
-    
-    # 如果已经是纯数字ID，直接返回
-    if url_or_id.isdigit():
-        return url_or_id
-    
-    try:
-        # 方法1: 使用正则表达式匹配 id=数字
-        match = re.search(r'[?&]id=(\d+)', url_or_id)
-        if match:
-            song_id = match.group(1)
-            print(f"🔗 [URL解析] 从URL提取ID: {url_or_id} -> {song_id}")
-            return song_id
-        
-        # 方法2: 使用 urlparse 解析
-        if '://' in url_or_id or url_or_id.startswith('music.163.com'):
-            if not url_or_id.startswith('http'):
-                url_or_id = 'https://' + url_or_id
-            
-            # 移除 # 标记（移动端URL可能有）
-            url_or_id = url_or_id.replace('/#/', '/')
-            
-            parsed = urlparse(url_or_id)
-            params = parse_qs(parsed.query)
-            
-            if 'id' in params and params['id']:
-                song_id = params['id'][0]
-                print(f"🔗 [URL解析] 从URL提取ID: {url_or_id} -> {song_id}")
-                return song_id
-    except Exception as e:
-        print(f"⚠️ [URL解析] 解析失败: {e}, 返回原值")
-    
-    # 无法提取，返回原值
-    return url_or_id
-
-def fetch_lyrics_with_retry(song_id, max_retries=3, timeout=15):
-    """
-    带重试机制的歌词获取函数 (支持数据库缓存)
-    
-    参数:
-        song_id: 歌曲ID
-        max_retries: 最大重试次数 (默认3次)
-        timeout: 超时时间 (默认15秒)
-    
-    返回:
-        tuple: (success, lyrics_text, trans_lyrics_text, error_message)
-    """
-    # 1. 尝试从数据库缓存获取
-    cached_data = db.get_lyrics(song_id)
-    if cached_data:
-        print(f"💾 [Cache] 命中歌词缓存 ID: {song_id}")
-        if cached_data.get("code") == 200:
-            lyrics_data = cached_data.get("data", {}).get("lyrics", {})
-            lrc = lyrics_data.get("lrc", {})
-            tlyric = lyrics_data.get("tlyric", {})
-            trans_text = tlyric.get("lyric", "") if tlyric else ""
-            if lrc and lrc.get("lyric"):
-                return True, lrc["lyric"], trans_text, None
-        return True, "暂无歌词", "", None
-    
-    # 2. 缓存未命中，从API获取
-    last_error = None
-    
-    for attempt in range(max_retries):
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                data = parsed
+        except Exception:
+            raise HTTPException(status_code=400, detail="无效的 JSON 请求体")
+    else:
         try:
-            if attempt > 0:
-                wait_time = min(2 ** attempt, 8)  # 指数退避，最多8秒
-                print(f"🔄 [歌词] 重试第 {attempt + 1}/{max_retries} 次，等待 {wait_time}秒... ID:{song_id}")
-                time.sleep(wait_time)
-            
-            print(f"🎵 [歌词] 请求歌词 ID:{song_id} (尝试 {attempt + 1}/{max_retries}, 超时:{timeout}s)")
-            lyric_url = f"https://lyrics.0061226.xyz/api/lyric?id={song_id}"
-            resp = requests.get(lyric_url, timeout=timeout)
-            data = resp.json()
-            
-            if data.get("code") == 200:
-                # 保存到数据库缓存
-                db.save_lyrics(song_id, data)
-                
-                lyrics_data = data.get("data", {}).get("lyrics", {})
-                lrc = lyrics_data.get("lrc", {})
-                tlyric = lyrics_data.get("tlyric", {})
-                trans_text = tlyric.get("lyric", "") if tlyric else ""
-                
-                if lrc and lrc.get("lyric"):
-                    print(f"✅ [歌词] 成功获取并缓存歌词 ID:{song_id} (尝试 {attempt + 1}/{max_retries})")
-                    return True, lrc["lyric"], trans_text, None
-                else:
-                    print(f"⚠️ [歌词] 歌词内容为空 ID:{song_id}")
-                    return True, "暂无歌词", "", None
-            else:
-                error_msg = f"API返回错误: code={data.get('code')}, msg={data.get('message', '未知错误')}"
-                print(f"⚠️ [歌词] {error_msg} ID:{song_id}")
-                last_error = error_msg
-                
-        except (requests.Timeout, requests.ConnectionError) as e:
-            last_error = f"网络超时: {str(e)}"
-            print(f"⚠️ [歌词] {last_error} ID:{song_id} (尝试 {attempt + 1}/{max_retries})")
-            
-        except requests.RequestException as e:
-            last_error = f"请求异常: {str(e)}"
-            print(f"⚠️ [歌词] {last_error} ID:{song_id} (尝试 {attempt + 1}/{max_retries})")
-            
-        except Exception as e:
-            last_error = f"未知错误: {str(e)}"
-            print(f"❌ [歌词] {last_error} ID:{song_id} (尝试 {attempt + 1}/{max_retries})")
-    
-    # 所有重试都失败了
-    final_error = f"歌词请求失败 (重试{max_retries}次): {last_error}"
-    print(f"❌ [歌词] {final_error} ID:{song_id}")
-    return False, final_error, "", last_error
+            form = await request.form()
+            data = dict(form)
+        except Exception:
+            raise HTTPException(status_code=400, detail="无效的表单请求体")
 
-def create_json_response(content, status_code=200):
-    """创建 JSON 响应并移除 Content-Length 头，防止协议错误"""
+    result: Dict[str, Optional[str]] = {}
+    for field in fields:
+        val = data.get(field)
+        result[field] = str(val) if val is not None else None
+    return result
+
+
+def create_json_response(content: Any, status_code: int = 200) -> JSONResponse:
     response = JSONResponse(content=content, status_code=status_code)
-    # 移除 Content-Length，让底层自动计算（使用 del 而不是 pop）
     if "content-length" in response.headers:
         del response.headers["content-length"]
     return response
 
-def verify_access_password(access_password: Optional[str] = Cookie(None), access_hash: Optional[str] = None) -> bool:
-    """
-    验证访问密码或hash
-    支持两种方式：
-    1. Cookie中的hash值
-    2. URL参数中的access_hash
-    """
-    # 优先使用URL参数中的access_hash
-    if access_hash:
-        return AccessPasswordManager.verify_hash(access_hash)
-    
-    # 其次使用Cookie中的hash值
-    if access_password:
-        return AccessPasswordManager.verify_hash(access_password)
-    
-    return False
 
+# ==================== 线程安全缓存操作 ====================
+def _prune_timed_dict(store: Dict[str, Dict[str, Any]], ttl: int) -> None:
+    now = time.time()
+    expired = [k for k, v in store.items() if now - float(v.get("time", 0)) > ttl]
+    for k in expired:
+        del store[k]
+    if len(store) > MAX_CACHE_ENTRIES:
+        oldest = sorted(store.items(), key=lambda kv: float(kv[1].get("time", 0)))
+        for k, _ in oldest[: len(store) - MAX_CACHE_ENTRIES]:
+            del store[k]
+
+
+def set_ip_session(client_ip: str, song_id: int) -> None:
+    with _ip_session_lock:
+        _prune_timed_dict(ip_session_cache, IP_SESSION_TTL)
+        ip_session_cache[client_ip] = {"id": int(song_id), "time": time.time()}
+
+
+def clear_ip_session(client_ip: str) -> None:
+    with _ip_session_lock:
+        ip_session_cache.pop(client_ip, None)
+
+
+def get_song_id_by_ip(request: Request) -> Optional[int]:
+    client_ip = get_real_ip(request)
+    with _ip_session_lock:
+        session = ip_session_cache.get(client_ip)
+        if not session:
+            return None
+        if time.time() - float(session.get("time", 0)) > IP_SESSION_TTL:
+            ip_session_cache.pop(client_ip, None)
+            return None
+        return session.get("id")
+
+
+def set_user_binding_record(user: str, song_id: Any, mv: bool) -> None:
+    with _user_binding_lock:
+        _prune_timed_dict(user_id_bindings, USER_BINDING_TTL)
+        user_id_bindings[user] = {"id": song_id, "mv": bool(mv), "time": time.time()}
+
+
+def get_user_binding_record(user: str) -> Optional[Dict[str, Any]]:
+    with _user_binding_lock:
+        rec = user_id_bindings.get(user)
+        if not rec:
+            return None
+        if time.time() - float(rec.get("time", 0)) > USER_BINDING_TTL:
+            user_id_bindings.pop(user, None)
+            return None
+        return dict(rec)
+
+
+def delete_user_binding_record(user: str) -> bool:
+    with _user_binding_lock:
+        return user_id_bindings.pop(user, None) is not None
+
+
+# ==================== 异步重试与上游数据封装 ====================
+async def async_retry_request(func, *args, max_retries: int = 3, timeout: int = 10, **kwargs):
+    """非阻塞重试包装器：使用 asyncio.to_thread 与 asyncio.sleep"""
+    last_error = None
+    for attempt in range(max_retries):
+        try:
+            if attempt > 0:
+                wait_time = min(2 ** attempt, 5)
+                await asyncio.sleep(wait_time)
+
+            call_kwargs = dict(kwargs)
+            if func in (requests.get, requests.post, requests.head):
+                call_kwargs.setdefault("timeout", timeout)
+
+            return await asyncio.to_thread(func, *args, **call_kwargs)
+        except (requests.Timeout, requests.ConnectionError, requests.RequestException) as e:
+            last_error = e
+            print(f"⚠️ 请求失败 (尝试 {attempt + 1}/{max_retries}): {type(e).__name__} - {str(e)[:100]}")
+            if attempt == max_retries - 1:
+                raise RuntimeError(f"请求失败，已重试 {max_retries} 次: {last_error}") from e
+        except Exception:
+            raise
+
+
+def extract_song_id_from_url(url_or_id: str) -> str:
+    """从网易云音乐链接或纯数字 ID 提取歌曲 ID"""
+    if not url_or_id:
+        return ""
+    raw = url_or_id.strip()
+    if raw.isdigit():
+        return raw
+
+    try:
+        match = re.search(r"[?&]id=(\d+)", raw)
+        if match:
+            return match.group(1)
+
+        path_match = re.search(r"/song/(\d+)", raw)
+        if path_match:
+            return path_match.group(1)
+
+        if "://" in raw or raw.startswith("music.163.com"):
+            normalized = raw if raw.startswith("http") else f"https://{raw}"
+            normalized = normalized.replace("/#/", "/")
+            parsed = urlparse(normalized)
+            for k, v in parse_qsl(parsed.query):
+                if k == "id" and v.isdigit():
+                    return v
+    except Exception as e:
+        print(f"⚠️ [URL解析] 解析失败: {e}")
+
+    return raw
+
+
+def _resolve_b23_short_url(short_url: str) -> Optional[str]:
+    """安全解析 b23.tv 短链（严格白名单防 SSRF）"""
+    normalized = short_url if short_url.lower().startswith(("http://", "https://")) else f"https://{short_url}"
+    parsed = urlparse(normalized)
+    if (parsed.hostname or "").lower() not in ("b23.tv", "www.b23.tv"):
+        return None
+    try:
+        resp = requests.get(
+            normalized,
+            allow_redirects=False,
+            timeout=5,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        location = resp.headers.get("location") or ""
+        if location:
+            match = BVID_PATTERN.search(location)
+            if match:
+                return match.group(1)
+    except Exception as e:
+        print(f"⚠️ [B站短链] 解析失败: {e}")
+    return None
+
+
+async def detect_bvid_async(raw_input: Optional[str]) -> Tuple[bool, Optional[str]]:
+    """
+    识别输入是否为 B站视频请求。
+    返回 (is_bili_intent, valid_bvid_or_none)
+    """
+    if not raw_input or not raw_input.strip():
+        return False, None
+
+    text = raw_input.strip()
+    lower = text.lower()
+
+    # 直接匹配合法 BV 号（纯 BV 号或完整 bilibili.com/video/BV... 链接）
+    bv_match = BVID_PATTERN.search(text)
+    if bv_match:
+        return True, bv_match.group(1)
+
+    # b23.tv 短链解析
+    b23_match = B23_SHORT_URL_PATTERN.search(text)
+    if b23_match:
+        resolved = await asyncio.to_thread(_resolve_b23_short_url, b23_match.group(0))
+        return True, resolved
+
+    # 看起来是 B 站链接或 BV 前缀，但格式非法
+    if "bilibili.com" in lower or "b23.tv" in lower or lower.startswith("bv"):
+        return True, None
+
+    return False, None
+
+
+def _append_cache_buster_if_safe(url: str) -> str:
+    """仅当直链不含签名校验参数时追加 _t 防缓存时间戳"""
+    if not url:
+        return url
+    try:
+        parsed = urlparse(url)
+        query_keys = {k.lower() for k, _ in parse_qsl(parsed.query, keep_blank_values=True)}
+        if query_keys & SIGNATURE_QUERY_KEYS:
+            return url
+    except Exception:
+        return url
+
+    separator = "&" if "?" in url else "?"
+    return f"{url}{separator}_t={int(time.time())}"
+
+
+async def get_song_detail_cached_async(song_id: int) -> Optional[Dict[str, Any]]:
+    """优先读 SQLite song_info_cache，未命中时请求上游并回填"""
+    cached = await asyncio.to_thread(db.get_song_info, song_id)
+    if cached:
+        return cached
+
+    detail = await asyncio.to_thread(UserInteractive.getSongDetail, str(song_id))
+    if isinstance(detail, dict) and detail.get("code") == 200 and detail.get("songs"):
+        await asyncio.to_thread(db.save_song_info, song_id, detail)
+    return detail
+
+
+def _normalize_lyrics_payload(raw_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    将外部歌词 API 或本地 NeteaseCloudMusicApi /lyric 返回值统一为标准结构：
+    {"code": 200, "data": {"lyrics": {"lrc": ..., "tlyric": ..., "yrc": ..., "processed": ...}}}
+    """
+    if not isinstance(raw_data, dict) or raw_data.get("code") != 200:
+        return None
+
+    if isinstance(raw_data.get("data"), dict) and isinstance(raw_data["data"].get("lyrics"), dict):
+        lyrics_obj = dict(raw_data["data"]["lyrics"])
+        normalized = dict(raw_data)
+        normalized["data"] = dict(raw_data["data"])
+        normalized["data"]["lyrics"] = lyrics_obj
+    else:
+        # 本地 NeteaseCloudMusicApi /lyric 返回格式: {code: 200, lrc: {lyric: ...}, tlyric: {...}, yrc: {...}}
+        lyrics_obj = {}
+        for key in ("lrc", "tlyric", "klyric", "romalrc", "yrc", "ytlrc"):
+            if key in raw_data and isinstance(raw_data[key], dict):
+                lyrics_obj[key] = raw_data[key]
+        normalized = {"code": 200, "data": {"lyrics": lyrics_obj}}
+
+    yrc = lyrics_obj.get("yrc")
+    tlyric = lyrics_obj.get("tlyric")
+    if (
+        isinstance(yrc, dict)
+        and isinstance(yrc.get("lyric"), str)
+        and yrc["lyric"].strip()
+        and isinstance(tlyric, dict)
+        and isinstance(tlyric.get("lyric"), str)
+        and tlyric["lyric"].strip()
+        and "processed" not in lyrics_obj
+    ):
+        lyrics_obj["processed"] = process_lyrics_matching(yrc["lyric"], tlyric["lyric"])
+
+    return normalized
+
+
+async def fetch_lyrics_payload_async(song_id: int, max_retries: int = 2, timeout: int = 8) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    """
+    异步获取统一格式歌词数据：
+    1. 查 SQLite 缓存（含 TTL 与非空校验）
+    2. 请求主源 lyrics.0061226.xyz（非阻塞退避重试）
+    3. 失败或无有效歌词时自动回退本地 NeteaseCloudMusicApi ({API_BASE_URL}lyric)
+    """
+    cached = await asyncio.to_thread(db.get_lyrics, song_id)
+    if cached:
+        print(f"💾 [Cache] 命中歌词缓存 ID: {song_id}")
+        return True, cached, None
+
+    last_error: Optional[str] = None
+
+    # 1. 主源：lyrics.0061226.xyz
+    for attempt in range(max_retries):
+        try:
+            if attempt > 0:
+                await asyncio.sleep(min(2 ** attempt, 4))
+            resp = await asyncio.to_thread(
+                requests.get,
+                "https://lyrics.0061226.xyz/api/lyric",
+                params={"id": song_id},
+                timeout=timeout,
+            )
+            data = resp.json()
+            normalized = _normalize_lyrics_payload(data)
+            if normalized and db._has_non_empty_lyrics(normalized):
+                await asyncio.to_thread(db.save_lyrics, song_id, normalized)
+                return True, normalized, None
+            if normalized:
+                # 合法 200 但空歌词，继续尝试本地回退源
+                last_error = "主源歌词内容为空"
+                break
+            last_error = f"主源返回 code={data.get('code')}"
+        except Exception as e:
+            last_error = f"主源请求失败: {e}"
+            print(f"⚠️ [歌词] {last_error} ID:{song_id} (尝试 {attempt + 1}/{max_retries})")
+
+    # 2. 降级回退：本地 NeteaseCloudMusicApi /lyric
+    try:
+        local_resp = await asyncio.to_thread(
+            requests.get,
+            f"{ncm_config.API_BASE_URL}lyric",
+            params={"id": song_id},
+            timeout=timeout,
+        )
+        local_data = local_resp.json()
+        normalized = _normalize_lyrics_payload(local_data)
+        if normalized:
+            if db._has_non_empty_lyrics(normalized):
+                await asyncio.to_thread(db.save_lyrics, song_id, normalized)
+            return True, normalized, None
+        last_error = f"本地回退源返回 code={local_data.get('code')}"
+    except Exception as e:
+        last_error = f"{last_error or ''}; 本地回退源失败: {e}".strip("; ")
+        print(f"⚠️ [歌词] 本地回退源请求失败 ID:{song_id}: {e}")
+
+    return False, None, last_error
+
+
+async def fetch_lyrics_for_vrc_async(song_id: int) -> Tuple[bool, str, str, Optional[str]]:
+    """为 /play/vrc 提取非空字符串格式的原文与翻译歌词"""
+    ok, payload, err = await fetch_lyrics_payload_async(song_id, max_retries=2, timeout=8)
+    if not ok or not payload:
+        return False, f"[00:00.00] 歌词加载失败 ID:{song_id}", "", err
+
+    lyrics_data = (payload.get("data") or {}).get("lyrics") or {}
+    lrc = lyrics_data.get("lrc") or {}
+    tlyric = lyrics_data.get("tlyric") or {}
+
+    lrc_text = lrc.get("lyric") if isinstance(lrc, dict) else None
+    trans_text = tlyric.get("lyric") if isinstance(tlyric, dict) else None
+
+    final_lrc = str(lrc_text) if isinstance(lrc_text, str) and lrc_text.strip() else "暂无歌词"
+    final_trans = str(trans_text) if isinstance(trans_text, str) else ""
+    return True, final_lrc, final_trans, None
+
+
+# ==================== 管理与鉴权端点 ====================
 @router.get("/threadpool/status")
-async def get_threadpool_status():
-    """获取线程池状态信息"""
-    status = video_executor.get_status()
+async def get_threadpool_status(_token: str = Depends(require_admin)):
+    """获取线程池状态信息（需要管理员鉴权）"""
     return create_json_response({
         "code": 200,
         "message": "线程池状态获取成功",
-        "data": status
+        "data": video_executor.get_status(),
     })
 
+
 @router.get("/")
-async def root(access_password: str = Cookie(None), access_hash: str = Query(None)):
-    """返回可视化Web界面（需要密码验证）"""
-    if not verify_access_password(access_password, access_hash):
+async def root(request: Request):
+    """返回可视化 Web 界面（需要有效会话令牌）"""
+    if not verify_access_session(request):
         return HTMLResponse(content=get_login_page_html())
     return HTMLResponse(content=get_web_ui_html())
 
+
 @router.post("/auth/verify")
-async def verify_password(password: str = Form(...)):
-    """验证访问密码"""
-    if AccessPasswordManager.verify_password(password):
-        # 获取密码对应的hash值（用于API调用）
-        password_hash = AccessPasswordManager.get_password_hash(password)
-        response = create_json_response({
-            "code": 200, 
-            "message": "验证成功",
-            "hash": password_hash  # 返回hash值供API使用
-        })
-        # 设置 Cookie，存储hash值而不是明文密码，有效期30天
-        response.set_cookie(
-            key="access_password",
-            value=password_hash,  # 存储hash而不是明文
-            max_age=30 * 24 * 60 * 60,  # 30天
-            httponly=True,
-            samesite="lax"
-        )
-        return response
-    else:
+async def verify_password(request: Request):
+    """验证访问密码并签发独立随机 Session Token（受 IP 限流保护）"""
+    client_ip = get_real_ip(request)
+    if not rate_limiter.allow("auth_verify", client_ip, limit=10, window_seconds=60):
+        return create_json_response({"code": 429, "message": "尝试过于频繁，请稍后再试"}, 429)
+
+    body = await _extract_body_fields(request, "password")
+    password = (body.get("password") or "").strip()
+    if not password:
+        return create_json_response({"code": 400, "message": "请输入密码"}, 400)
+
+    is_valid = await asyncio.to_thread(AccessPasswordManager.verify_password, password)
+    if not is_valid:
         return create_json_response({"code": 401, "message": "密码错误"}, 401)
 
+    token = AccessPasswordManager.create_session()
+    response = create_json_response({
+        "code": 200,
+        "message": "验证成功",
+        "token": token,
+    })
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=ncm_config.SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_is_cookie_secure(request),
+    )
+    # 清除旧版遗留 Cookie 名
+    response.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
+    return response
+
+
+@router.post("/auth/logout")
+async def auth_logout(request: Request):
+    """吊销当前 Session Token 并清除 HttpOnly Cookie"""
+    token = _extract_session_token(request)
+    if token:
+        AccessPasswordManager.revoke_session(token)
+
+    response = create_json_response({"code": 200, "message": "已退出登录"})
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
+    return response
+
+
 @router.post("/auth/change-password")
-async def change_password(
-    current_password: str = Form(..., description="当前密码"),
-    new_password: str = Form(..., description="新密码")
-):
-    """
-    修改访问密码
-    
-    参数:
-        current_password: 当前密码（必填）
-        new_password: 新密码（必填）
-    
-    返回:
-        新密码的hash值
-    """
-    # 验证当前密码
-    if not AccessPasswordManager.verify_password(current_password):
-        return create_json_response({
-            "code": 403,
-            "message": "当前密码错误"
-        }, 403)
-    
-    # 验证新密码
-    if not new_password or len(new_password) < 6:
-        return create_json_response({
-            "code": 400,
-            "message": "新密码长度至少6位"
-        }, 400)
-    
-    # 更新密码
-    if AccessPasswordManager.update_password(new_password):
-        print(f"🔐 访问密码已更改")
-        # 获取新密码的hash
-        new_hash = AccessPasswordManager.get_password_hash(new_password)
-        return create_json_response({
-            "code": 200,
-            "message": "密码修改成功",
-            "hash": new_hash
-        })
-    else:
-        return create_json_response({
-            "code": 500,
-            "message": "密码修改失败"
-        }, 500)
+async def change_password(request: Request):
+    """修改访问密码（校验旧密码、受 IP 限流、吊销全部历史会话）"""
+    client_ip = get_real_ip(request)
+    if not rate_limiter.allow("auth_change_password", client_ip, limit=5, window_seconds=60):
+        return create_json_response({"code": 429, "message": "请求过于频繁，请稍后再试"}, 429)
+
+    body = await _extract_body_fields(request, "current_password", "new_password")
+    current_password = (body.get("current_password") or "").strip()
+    new_password = (body.get("new_password") or "").strip()
+
+    is_valid = await asyncio.to_thread(AccessPasswordManager.verify_password, current_password)
+    if not is_valid:
+        return create_json_response({"code": 403, "message": "当前密码错误"}, 403)
+
+    if len(new_password) < 6:
+        return create_json_response({"code": 400, "message": "新密码长度至少6位"}, 400)
+
+    updated = await asyncio.to_thread(AccessPasswordManager.update_password, new_password)
+    if not updated:
+        return create_json_response({"code": 500, "message": "密码修改失败"}, 500)
+
+    response = create_json_response({
+        "code": 200,
+        "message": "密码修改成功，请使用新密码重新登录",
+    })
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
+    return response
+
 
 @router.get("/auth/check")
-async def check_auth(access_password: str = Cookie(None), access_hash: str = Query(None)):
-    """检查访问密码是否有效"""
-    if verify_access_password(access_password, access_hash):
+async def check_auth(request: Request):
+    """检查当前会话令牌是否有效"""
+    if verify_access_session(request):
         return create_json_response({"code": 200, "message": "已授权", "authorized": True})
-    else:
-        return create_json_response({"code": 401, "message": "未授权", "authorized": False}, 401)
+    return create_json_response({"code": 401, "message": "未授权", "authorized": False}, 401)
+
 
 @router.get("/api")
 async def api_info():
-    """API信息接口"""
-    return create_json_response({"message": "NCM API Service is running", "docs": "/docs"})
+    payload: Dict[str, Any] = {"message": "NCM API Service is running"}
+    if ncm_config.DEV_MODE:
+        payload["docs"] = "/docs"
+    return create_json_response(payload)
+
 
 @router.get("/favicon.ico")
 async def favicon():
-    from fastapi.responses import Response
     return Response(status_code=204)
 
+
+# ==================== 网易云账号管理端点（全部强制管理员鉴权） ====================
 @router.get("/login/qr/key")
-async def get_qr_key():
-    """1. 获取扫码登录所需的 Key"""
+async def get_qr_key(_token: str = Depends(require_admin)):
+    """获取扫码登录所需的 Key"""
     try:
-        key = login_handler.getQRKey()  # type: ignore
+        handler = _ensure_login_handler()
+        key = await asyncio.to_thread(handler.getQRKey)
         return create_json_response({"code": 200, "unikey": key})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.get("/login/qr/create")
-async def create_qr_code(key: str):
-    """2. 根据 Key 生成二维码 (返回 base64)"""
+async def create_qr_code(key: str, _token: str = Depends(require_admin)):
+    """根据 Key 生成二维码 (base64)"""
     try:
-        qrimg = login_handler.getQRCode(key)  # type: ignore
+        handler = _ensure_login_handler()
+        qrimg = await asyncio.to_thread(handler.getQRCode, key)
         return create_json_response({"code": 200, "qrimg": qrimg})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.get("/login/qr/check")
-async def check_qr_status(key: str):
-    """3. 检查扫码状态"""
+async def check_qr_status(key: str, _token: str = Depends(require_admin)):
+    """检查扫码状态（不回显明文 Cookie）"""
     try:
-        data = login_handler.checkQRStatus(key)  # type: ignore
-        if data.get("code") == 803:
-            # 登录成功，保存 Cookie
+        handler = _ensure_login_handler()
+        data = await asyncio.to_thread(handler.checkQRStatus, key)
+        if isinstance(data, dict) and data.get("code") == 803:
             cookie = data.get("cookie")
-            save_cookie(cookie)
-            # 立即刷新缓存，确保所有线程同步
-            from ncm.utils.cookie import CookieManager
-            CookieManager.refresh_cache()
-            print(f"✅ 用户登录成功，Cookie 已保存并同步到所有线程")
+            if cookie:
+                await asyncio.to_thread(save_cookie, cookie)
+                await asyncio.to_thread(CookieManager.refresh_cache)
+                print("✅ 用户登录成功，Cookie 已保存并同步到所有线程")
+            sanitized = {k: v for k, v in data.items() if k != "cookie"}
+            sanitized["has_cookie"] = bool(cookie)
+            return create_json_response(sanitized)
         return create_json_response(data)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/user/cookie")
-async def get_current_cookie():
-    """4. 查询当前保存的 Cookie"""
-    cookie = load_cookie()
-    if not cookie:
-        return create_json_response({"code": 404, "message": "未找到已保存的 Cookie"}, 404)
-    return create_json_response({"code": 200, "cookie": cookie})
 
 @router.get("/user/info")
-async def get_user_info():
-    """5. 获取当前登录用户信息"""
-    cookie = load_cookie()
+async def get_user_info(_token: str = Depends(require_admin)):
+    """获取当前登录用户信息"""
+    cookie = await asyncio.to_thread(load_cookie)
     if not cookie:
         raise HTTPException(status_code=401, detail="未登录")
-    data = UserInteractive.getUserAccount(cookie)
+    data = await asyncio.to_thread(UserInteractive.getUserAccount, cookie)
+    if not data:
+        raise HTTPException(status_code=401, detail="未登录或 Cookie 已失效")
     return create_json_response(data)
 
+
+@router.post("/logout")
+async def logout(_token: str = Depends(require_admin)):
+    """退出网易云登录（改为 POST 并同时清理磁盘和内存 Cookie 缓存）"""
+    handler = _ensure_login_handler()
+    result = await asyncio.to_thread(handler.Logout)
+    return create_json_response(result)
+
+
+@router.post("/login/sms/send")
+async def send_sms_code(request: Request, _token: str = Depends(require_admin)):
+    """发送短信验证码（仅接受 Form/JSON Body，受 IP 限流保护）"""
+    client_ip = get_real_ip(request)
+    if not rate_limiter.allow("sms_send", client_ip, limit=3, window_seconds=60):
+        return create_json_response({"code": 429, "message": "短信发送过于频繁，请稍后再试"}, 429)
+
+    body = await _extract_body_fields(request, "phone")
+    phone = (body.get("phone") or "").strip()
+    if not phone:
+        raise HTTPException(status_code=400, detail="必须通过请求体提供 phone")
+
+    try:
+        handler = _ensure_login_handler()
+        result = await asyncio.to_thread(handler.sendSMS, phone)
+        return create_json_response(result)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/login/sms/verify")
+async def verify_sms_login(request: Request, _token: str = Depends(require_admin)):
+    """短信验证码登录（仅接受 Form/JSON Body，不回显明文 Cookie）"""
+    body = await _extract_body_fields(request, "phone", "captcha")
+    phone = (body.get("phone") or "").strip()
+    captcha = (body.get("captcha") or "").strip()
+    if not phone or not captcha:
+        raise HTTPException(status_code=400, detail="必须通过请求体提供 phone 与 captcha")
+
+    try:
+        handler = _ensure_login_handler()
+        result = await asyncio.to_thread(handler.verifySMS, phone, captcha)
+        if isinstance(result, dict) and result.get("code") == 200:
+            cookie = result.get("cookie")
+            if cookie:
+                await asyncio.to_thread(save_cookie, cookie)
+                await asyncio.to_thread(CookieManager.refresh_cache)
+                print("✅ 用户通过短信登录成功，Cookie 已同步")
+                return create_json_response({"code": 200, "message": "登录成功", "has_cookie": True})
+        if isinstance(result, dict):
+            result = {k: v for k, v in result.items() if k != "cookie"}
+        return create_json_response(result)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/login/password")
+async def phone_password_login(request: Request, _token: str = Depends(require_admin)):
+    """手机号密码登录（仅接受 Form/JSON Body，不回显明文 Cookie）"""
+    body = await _extract_body_fields(request, "phone", "password")
+    phone = (body.get("phone") or "").strip()
+    password = (body.get("password") or "").strip()
+    if not phone or not password:
+        raise HTTPException(status_code=400, detail="必须通过请求体提供 phone 与 password")
+
+    try:
+        handler = _ensure_login_handler()
+        result = await asyncio.to_thread(handler.PhonePasswordLogin, phone, password)
+        if isinstance(result, dict) and result.get("code") == 200:
+            cookie = result.get("cookie")
+            if cookie:
+                await asyncio.to_thread(save_cookie, cookie)
+                await asyncio.to_thread(CookieManager.refresh_cache)
+                print("✅ 用户通过密码登录成功，Cookie 已同步")
+                return create_json_response({"code": 200, "message": "登录成功", "has_cookie": True})
+        if isinstance(result, dict):
+            result = {k: v for k, v in result.items() if k != "cookie"}
+        return create_json_response(result)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/cookie/import")
+async def import_cookie(request: Request, _token: str = Depends(require_admin)):
+    """手动导入 Cookie（仅接受 Form/JSON Body）"""
+    body = await _extract_body_fields(request, "cookie")
+    cookie = (body.get("cookie") or "").strip()
+    if not cookie or len(cookie) < 10:
+        raise HTTPException(status_code=400, detail="Cookie 格式不正确")
+
+    try:
+        await asyncio.to_thread(save_cookie, cookie)
+        await asyncio.to_thread(CookieManager.refresh_cache)
+        print("✅ Cookie 已导入并同步到所有线程")
+        return create_json_response({"code": 200, "message": "Cookie 导入成功", "has_cookie": True})
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/cookie/refresh")
+async def refresh_cookie(_token: str = Depends(require_admin)):
+    """刷新 Cookie 缓存（不回显明文 Cookie 字符串）"""
+    try:
+        cookie = await asyncio.to_thread(CookieManager.refresh_cache)
+        if cookie:
+            return create_json_response({"code": 200, "message": "Cookie 刷新成功", "has_cookie": True})
+        return create_json_response({"code": 404, "message": "未找到 Cookie", "has_cookie": False}, 404)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==================== 音乐解析、搜索与歌单接口 ====================
 @router.get("/resolve")
 async def resolve_song(
-    id: int, 
-    level: str = "standard", 
+    id: int,
+    level: str = "standard",
     unblock: bool = False,
     simple: bool = False,
     use_gpu: bool = False,
     threads: Optional[int] = None,
-    gpu_device: Optional[str] = None
+    gpu_device: Optional[str] = None,
 ):
-    cookie = load_cookie()
-    result = UserInteractive.getDownloadUrl(id, level, unblock, cookie)
-    
-    status_code = 200 if result["success"] else 400
+    validate_level(level)
+    validate_gpu_device(gpu_device)
+    cookie = await asyncio.to_thread(load_cookie)
+    result = await asyncio.to_thread(UserInteractive.getDownloadUrl, id, level, unblock, cookie)
+    status_code = 200 if result.get("success") else 400
     return create_json_response(result, status_code)
 
+
 @router.get("/song/detail")
-async def get_song_detail(
-    id: str,
-    level: str = "standard",
-    unblock: bool = False
-):
-    """获取歌曲详情 (包含封面等信息和播放链接)"""
-    # 获取歌曲详情
-    data = UserInteractive.getSongDetail(id)
-    
-    # 如果获取详情成功，尝试获取播放链接
-    if data and data.get("code") == 200 and data.get("songs"):
+async def get_song_detail(id: str, level: str = "standard", unblock: bool = False):
+    """获取歌曲详情（包含封面和播放链接）"""
+    validate_level(level)
+    data = await asyncio.to_thread(UserInteractive.getSongDetail, id)
+
+    if isinstance(data, dict) and data.get("code") == 200 and data.get("songs"):
         try:
-            # 确保 id 是整数
             song_id = int(id)
-            
-            # 获取播放链接
-            cookie = load_cookie()
-            url_result = UserInteractive.getDownloadUrl(song_id, level, unblock, cookie)
-            
-            # 将播放链接信息添加到每首歌曲的数据中
+            cookie = await asyncio.to_thread(load_cookie)
+            url_result = await asyncio.to_thread(UserInteractive.getDownloadUrl, song_id, level, unblock, cookie)
             for song in data.get("songs", []):
-                if url_result["success"] and url_result.get("url"):
+                if url_result.get("success") and url_result.get("url"):
                     song["playUrl"] = url_result["url"]
                     song["playLevel"] = level
                     song["playSuccess"] = True
@@ -562,952 +945,594 @@ async def get_song_detail(
                     song["playSuccess"] = False
                     song["playError"] = url_result.get("error", "无法获取播放链接")
         except (ValueError, TypeError):
-            # ID格式错误时，不添加播放链接信息
             for song in data.get("songs", []):
                 song["playUrl"] = None
                 song["playSuccess"] = False
                 song["playError"] = "无效的歌曲 ID"
         except Exception as e:
-            # 获取播放链接失败时，不影响歌曲详情的返回
             for song in data.get("songs", []):
                 song["playUrl"] = None
                 song["playSuccess"] = False
-                song["playError"] = f"获取播放链接失败: {str(e)}"
-    
+                song["playError"] = f"获取播放链接失败: {e}"
+
     return create_json_response(data)
+
 
 @router.get("/playlist/detail")
 async def get_playlist_detail(id: str):
-    """
-    获取歌单详情
-    
-    参数:
-        id: 歌单ID（必填）
-    
-    返回:
-        歌单详细信息，包括：
-        - playlist.trackIds: 完整的歌曲ID列表
-        - playlist.tracks: 部分歌曲详情（未登录可能不完整）
-    
-    说明:
-        返回的 trackIds 是完整的，但 tracks 可能不完整。
-        如需获取所有歌曲的完整详情，请使用 /playlist/tracks 接口。
-    """
-    cookie = load_cookie()
-    data = UserInteractive.getPlaylistDetail(id, cookie)
+    cookie = await asyncio.to_thread(load_cookie)
+    data = await asyncio.to_thread(UserInteractive.getPlaylistDetail, id, cookie)
     return create_json_response(data)
+
 
 @router.get("/playlist/tracks")
 async def get_playlist_tracks(id: str):
-    """
-    获取歌单的所有歌曲详情（完整版）
-    
-    参数:
-        id: 歌单ID或URL（必填）
-    
-    返回:
-        {
-            "code": 200,
-            "playlist_info": {
-                "id": 歌单ID,
-                "name": "歌单名称",
-                "creator": "创建者",
-                "coverImgUrl": "封面图片",
-                "playCount": 播放次数,
-                "trackCount": 歌曲总数
-            },
-            "songs": [
-                {
-                    "id": 歌曲ID,
-                    "name": "歌曲名",
-                    "ar": [{"name": "歌手名"}],
-                    "al": {"name": "专辑名", "picUrl": "封面"},
-                    "dt": 时长(毫秒)
-                },
-                ...
-            ],
-            "total": 歌曲总数
-        }
-    
-    说明:
-        此接口会先获取歌单的所有歌曲ID，然后批量获取完整的歌曲详情。
-        支持传入歌单URL或纯数字ID。
-    """
-    import re
-    
-    # 从URL或纯数字中提取歌单ID
-    playlist_id = id
-    if not id.isdigit():
-        # 尝试从URL中提取id参数
-        match = re.search(r'[?&]id=(\d+)', id)
+    playlist_id = id.strip()
+    if not playlist_id.isdigit():
+        match = re.search(r"[?&]id=(\d+)", playlist_id)
         if match:
             playlist_id = match.group(1)
         else:
-            return create_json_response({
-                "code": 400,
-                "message": "无效的歌单ID或URL"
-            }, 400)
-    
-    cookie = load_cookie()
-    data = UserInteractive.getPlaylistTracks(playlist_id, cookie)
+            return create_json_response({"code": 400, "message": "无效的歌单ID或URL"}, 400)
+
+    cookie = await asyncio.to_thread(load_cookie)
+    data = await asyncio.to_thread(UserInteractive.getPlaylistTracks, playlist_id, cookie)
     return create_json_response(data)
 
-@router.get("/logout")
-async def logout():
-    """7. 退出登录"""
-    result = login_handler.Logout()  # type: ignore
-    return create_json_response(result)
-
-@router.post("/login/sms/send")
-async def send_sms_code(phone: str):
-    """8. 发送短信验证码"""
-    try:
-        result = login_handler.sendSMS(phone)  # type: ignore
-        return create_json_response(result)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@router.post("/login/sms/verify")
-async def verify_sms_login(phone: str, captcha: str):
-    """9. 短信验证码登录"""
-    try:
-        result = login_handler.verifySMS(phone, captcha)  # type: ignore
-        if result.get("code") == 200:
-            cookie = result.get("cookie")
-            if cookie:
-                save_cookie(cookie)
-                # 立即刷新缓存，确保所有线程同步
-                from ncm.utils.cookie import CookieManager
-                CookieManager.refresh_cache()
-                print(f"✅ 用户通过短信登录成功，Cookie 已同步")
-                return create_json_response({"code": 200, "message": "登录成功", "cookie": cookie})
-        return create_json_response(result)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@router.post("/login/password")
-async def phone_password_login(phone: str, password: str):
-    """10. 手机号密码登录"""
-    try:
-        result = login_handler.PhonePasswordLogin(phone, password)  # type: ignore
-        if result.get("code") == 200:
-            cookie = result.get("cookie")
-            if cookie:
-                save_cookie(cookie)
-                # 立即刷新缓存，确保所有线程同步
-                from ncm.utils.cookie import CookieManager
-                CookieManager.refresh_cache()
-                print(f"✅ 用户通过密码登录成功，Cookie 已同步")
-                return create_json_response({"code": 200, "message": "登录成功", "cookie": cookie})
-        return create_json_response(result)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@router.post("/cookie/import")
-async def import_cookie(cookie: str):
-    """11. 手动导入 Cookie"""
-    try:
-        if not cookie or len(cookie) < 10:
-            raise HTTPException(status_code=400, detail="Cookie 格式不正确")
-        
-        save_cookie(cookie)
-        # 立即刷新缓存，确保所有线程同步
-        from ncm.utils.cookie import CookieManager
-        CookieManager.refresh_cache()
-        print(f"✅ Cookie 已导入并同步到所有线程")
-        return create_json_response({"code": 200, "message": "Cookie 导入成功"})
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@router.get("/cookie/refresh")
-async def refresh_cookie():
-    """12. 刷新 Cookie 缓存"""
-    try:
-        from ncm.utils.cookie import CookieManager
-        cookie = CookieManager.refresh_cache()
-        if cookie:
-            return create_json_response({"code": 200, "message": "Cookie 刷新成功", "cookie": cookie})
-        else:
-            return create_json_response({"code": 404, "message": "未找到 Cookie"}, 404)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/play")
 async def play_song_redirect(
-    id: Optional[str] = None, 
-    keywords: Optional[str] = None,
-    level: str = "standard", 
-    unblock: bool = False
-):
-    """8. VRChat 播放专用 (支持 ID 或 关键词搜索) - 重定向模式"""
-    if not id and not keywords:
-        raise HTTPException(status_code=400, detail="必须提供 id 或 keywords 参数")
-
-    song_id = id
-
-    # 如果提供了 keywords 且没有提供 id (或者 id 不是数字)，则进行搜索
-    if keywords and (not song_id or not song_id.isdigit()):
-        print(f"🔍 收到搜索请求: {keywords}")
-        search_result = UserInteractive.searchSong(keywords, limit=1)
-        
-        if not search_result or search_result.get("code") != 200:
-            raise HTTPException(status_code=404, detail="搜索失败")
-            
-        songs = search_result.get("result", {}).get("songs", [])
-        if not songs:
-            raise HTTPException(status_code=404, detail="未找到相关歌曲")
-            
-        first_song = songs[0]
-        song_id = first_song.get("id")
-        song_name = first_song.get("name")
-        artist_name = first_song.get("ar", [{}])[0].get("name", "未知歌手")
-        print(f"✅ 搜索匹配: {song_name} - {artist_name} (ID: {song_id})")
-    
-    # 确保 song_id 是整数
-    try:
-        song_id = int(song_id)  # type: ignore
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="无效的歌曲 ID")
-
-    cookie = load_cookie()
-    result = UserInteractive.getDownloadUrl(song_id, level, unblock, cookie)
-    if result["success"] and result.get("url"):
-        # 使用 status_code=307 保持请求方法不变，且不设置 body
-        return RedirectResponse(url=result["url"], status_code=307)
-    else:
-        raise HTTPException(status_code=404, detail="无法获取歌曲链接")
-
-@router.get("/play/direct")
-async def play_song_direct(
-    id: Optional[str] = None, 
-    keywords: Optional[str] = None,
-    level: str = "standard", 
-    unblock: bool = False
-):
-    """
-    8B. VRChat 播放专用 - 直接返回 MP3 URL (JSON格式)
-    
-    专为 VRChat 设计，因为 VRChat 不支持 HTTP 重定向
-    
-    参数:
-        id: 歌曲 ID
-        keywords: 搜索关键词（如果未提供ID）
-        level: 音质等级 (standard/higher/exhigh/lossless)
-        unblock: 是否尝试解锁
-    
-    返回示例:
-        {
-            "code": 200,
-            "success": true,
-            "url": "http://m801.music.126.net/...",
-            "song_id": 1969519579,
-            "song_name": "歌曲名",
-            "artist": "歌手名"
-        }
-    """
-    if not id and not keywords:
-        raise HTTPException(status_code=400, detail="必须提供 id 或 keywords 参数")
-
-    song_id = id
-    song_info = {}
-
-    # 如果提供了 keywords 且没有提供 id (或者 id 不是数字)，则进行搜索
-    if keywords and (not song_id or not song_id.isdigit()):
-        print(f"🔍 [Direct] 收到搜索请求: {keywords}")
-        search_result = UserInteractive.searchSong(keywords, limit=1)
-        
-        if not search_result or search_result.get("code") != 200:
-            return create_json_response({
-                "code": 404,
-                "success": False,
-                "message": "搜索失败"
-            }, 404)
-            
-        songs = search_result.get("result", {}).get("songs", [])
-        if not songs:
-            return create_json_response({
-                "code": 404,
-                "success": False,
-                "message": "未找到相关歌曲"
-            }, 404)
-            
-        first_song = songs[0]
-        song_id = first_song.get("id")
-        song_info["song_name"] = first_song.get("name", "")
-        song_info["artist"] = first_song.get("ar", [{}])[0].get("name", "未知歌手")
-        print(f"✅ [Direct] 搜索匹配: {song_info['song_name']} - {song_info['artist']} (ID: {song_id})")
-    
-    # 确保 song_id 是整数
-    try:
-        song_id = int(song_id)  # type: ignore
-    except (ValueError, TypeError):
-        return create_json_response({
-            "code": 400,
-            "success": False,
-            "message": "无效的歌曲 ID"
-        }, 400)
-
-    # 获取下载链接
-    cookie = load_cookie()
-    result = UserInteractive.getDownloadUrl(song_id, level, unblock, cookie)
-    
-    if result["success"] and result.get("url"):
-        # 如果搜索时没有获取歌曲信息，则通过 song detail API 获取
-        if not song_info:
-            try:
-                detail_result = UserInteractive.getSongDetail(str(song_id))
-                if detail_result and detail_result.get("code") == 200:
-                    songs = detail_result.get("songs", [])
-                    if songs:
-                        song = songs[0]
-                        song_info["song_name"] = song.get("name", "")
-                        song_info["artist"] = song.get("ar", [{}])[0].get("name", "未知歌手")
-            except Exception as e:
-                print(f"⚠️ 获取歌曲详情失败: {e}")
-        
-        response_data = {
-            "code": 200,
-            "success": True,
-            "url": result["url"],
-            "song_id": song_id,
-            "level": level
-        }
-        
-        # 添加歌曲信息（如果有）
-        if song_info:
-            response_data.update(song_info)
-        
-        print(f"✅ [Direct] 返回直链 URL for ID: {song_id}")
-        return create_json_response(response_data)
-    else:
-        return create_json_response({
-            "code": 404,
-            "success": False,
-            "message": "无法获取歌曲链接",
-            "song_id": song_id
-        }, 404)
-
-@router.get("/stream")
-async def stream_audio_proxy(
     id: Optional[str] = None,
     keywords: Optional[str] = None,
     level: str = "standard",
-    unblock: bool = False
+    unblock: bool = False,
 ):
-    """
-    音频流代理端点 - 专为 VRChat 设计
-    
-    解决 VRChat 无法访问某些音频域名的问题
-    通过服务器流式传输音频数据
-    
-    使用方式:
-        http://206601.xyz:7997/stream?id=歌曲ID
-        http://206601.xyz:7997/stream?keywords=歌曲名
-    """
+    """VRChat 播放专用 - 重定向模式"""
+    validate_level(level)
     if not id and not keywords:
         raise HTTPException(status_code=400, detail="必须提供 id 或 keywords 参数")
 
     song_id = id
-
-    # 关键词搜索
     if keywords and (not song_id or not song_id.isdigit()):
-        print(f"🔍 [Stream] 收到搜索请求: {keywords}")
-        search_result = UserInteractive.searchSong(keywords, limit=1)
-        
+        search_result = await asyncio.to_thread(UserInteractive.searchSong, keywords, 1)
         if not search_result or search_result.get("code") != 200:
             raise HTTPException(status_code=404, detail="搜索失败")
-            
         songs = search_result.get("result", {}).get("songs", [])
         if not songs:
             raise HTTPException(status_code=404, detail="未找到相关歌曲")
-            
-        first_song = songs[0]
-        song_id = first_song.get("id")
-        song_name = first_song.get("name")
-        artist_name = first_song.get("ar", [{}])[0].get("name", "未知歌手")
-        print(f"✅ [Stream] 搜索匹配: {song_name} - {artist_name} (ID: {song_id})")
-    
-    # 确保 song_id 是整数
+        song_id = songs[0].get("id")
+
     try:
-        song_id = int(song_id)  # type: ignore
+        parsed_song_id = int(song_id)  # type: ignore[arg-type]
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="无效的歌曲 ID")
 
-    # 获取真实的音频 URL
-    cookie = load_cookie()
-    result = UserInteractive.getDownloadUrl(song_id, level, unblock, cookie)
-    
-    if not result["success"] or not result.get("url"):
-        raise HTTPException(status_code=404, detail="无法获取歌曲链接")
-    
-    real_audio_url = result["url"]
-    print(f"🎵 [Stream Proxy] 开始代理音频: ID={song_id}, URL={real_audio_url[:100]}...")
-    
+    cookie = await asyncio.to_thread(load_cookie)
+    result = await asyncio.to_thread(UserInteractive.getDownloadUrl, parsed_song_id, level, unblock, cookie)
+    if result.get("success") and result.get("url"):
+        return RedirectResponse(url=result["url"], status_code=307)
+    raise HTTPException(status_code=404, detail="无法获取歌曲链接")
+
+
+@router.get("/play/direct")
+async def play_song_direct(
+    id: Optional[str] = None,
+    keywords: Optional[str] = None,
+    level: str = "standard",
+    unblock: bool = False,
+):
+    """返回音频直链 JSON"""
+    validate_level(level)
+    if not id and not keywords:
+        raise HTTPException(status_code=400, detail="必须提供 id 或 keywords 参数")
+
+    song_id = id
+    song_info: Dict[str, Any] = {}
+
+    if keywords and (not song_id or not song_id.isdigit()):
+        search_result = await asyncio.to_thread(UserInteractive.searchSong, keywords, 1)
+        if not search_result or search_result.get("code") != 200:
+            return create_json_response({"code": 404, "success": False, "message": "搜索失败"}, 404)
+        songs = search_result.get("result", {}).get("songs", [])
+        if not songs:
+            return create_json_response({"code": 404, "success": False, "message": "未找到相关歌曲"}, 404)
+        first_song = songs[0]
+        song_id = first_song.get("id")
+        song_info["song_name"] = first_song.get("name") or ""
+        ar_list = first_song.get("ar") or []
+        song_info["artist"] = (ar_list[0].get("name") if ar_list else None) or "未知歌手"
+
     try:
-        # 发起请求获取音频流
-        audio_response = requests.get(real_audio_url, stream=True, timeout=10)
-        
-        if audio_response.status_code != 200:
-            raise HTTPException(
-                status_code=audio_response.status_code, 
-                detail=f"无法获取音频流: HTTP {audio_response.status_code}"
-            )
-        
-        # 获取 Content-Type 和 Content-Length
-        content_type = audio_response.headers.get("Content-Type", "audio/mpeg")
-        content_length = audio_response.headers.get("Content-Length")
-        
-        # 创建流式响应
-        def audio_stream():
+        parsed_song_id = int(song_id)  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        return create_json_response({"code": 400, "success": False, "message": "无效的歌曲 ID"}, 400)
+
+    cookie = await asyncio.to_thread(load_cookie)
+    result = await asyncio.to_thread(UserInteractive.getDownloadUrl, parsed_song_id, level, unblock, cookie)
+
+    if result.get("success") and result.get("url"):
+        if not song_info:
             try:
-                for chunk in audio_response.iter_content(chunk_size=8192):
-                    if chunk:
-                        yield chunk
+                detail_result = await get_song_detail_cached_async(parsed_song_id)
+                if detail_result and detail_result.get("code") == 200:
+                    songs = detail_result.get("songs") or []
+                    if songs:
+                        song = songs[0]
+                        song_info["song_name"] = song.get("name") or ""
+                        ar_list = song.get("ar") or []
+                        song_info["artist"] = (ar_list[0].get("name") if ar_list else None) or "未知歌手"
             except Exception as e:
-                print(f"❌ [Stream Proxy] 流式传输错误: {e}")
-        
-        headers = {
-            "Content-Type": content_type,
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "public, max-age=3600",
+                print(f"⚠️ 获取歌曲详情失败: {e}")
+
+        response_data: Dict[str, Any] = {
+            "code": 200,
+            "success": True,
+            "url": result["url"],
+            "song_id": parsed_song_id,
+            "level": level,
         }
-        
-        if content_length:
-            headers["Content-Length"] = content_length
-        
-        print(f"✅ [Stream Proxy] 开始流式传输 (Content-Type: {content_type})")
-        
-        return StreamingResponse(
-            audio_stream(),
-            media_type=content_type,
-            headers=headers
+        response_data.update(song_info)
+        return create_json_response(response_data)
+
+    return create_json_response(
+        {"code": 404, "success": False, "message": "无法获取歌曲链接", "song_id": parsed_song_id},
+        404,
+    )
+
+
+@router.get("/stream")
+async def stream_audio_proxy(
+    request: Request,
+    id: Optional[str] = None,
+    keywords: Optional[str] = None,
+    level: str = "standard",
+    unblock: bool = False,
+):
+    """音频流代理端点（支持 Range 透传与 206 Partial Content，保证上游连接关闭）"""
+    validate_level(level)
+    if not id and not keywords:
+        raise HTTPException(status_code=400, detail="必须提供 id 或 keywords 参数")
+
+    song_id = id
+    if keywords and (not song_id or not song_id.isdigit()):
+        search_result = await asyncio.to_thread(UserInteractive.searchSong, keywords, 1)
+        if not search_result or search_result.get("code") != 200:
+            raise HTTPException(status_code=404, detail="搜索失败")
+        songs = search_result.get("result", {}).get("songs", [])
+        if not songs:
+            raise HTTPException(status_code=404, detail="未找到相关歌曲")
+        song_id = songs[0].get("id")
+
+    try:
+        parsed_song_id = int(song_id)  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="无效的歌曲 ID")
+
+    cookie = await asyncio.to_thread(load_cookie)
+    result = await asyncio.to_thread(UserInteractive.getDownloadUrl, parsed_song_id, level, unblock, cookie)
+    if not result.get("success") or not result.get("url"):
+        raise HTTPException(status_code=404, detail="无法获取歌曲链接")
+
+    real_audio_url = result["url"]
+    upstream_headers: Dict[str, str] = {"User-Agent": "Mozilla/5.0"}
+    range_header = request.headers.get("range")
+    if range_header:
+        upstream_headers["Range"] = range_header
+
+    try:
+        audio_response = await asyncio.to_thread(
+            requests.get,
+            real_audio_url,
+            headers=upstream_headers,
+            stream=True,
+            timeout=15,
         )
-        
     except requests.RequestException as e:
-        print(f"❌ [Stream Proxy] 请求失败: {e}")
-        raise HTTPException(status_code=500, detail=f"获取音频流失败: {str(e)}")
-    except Exception as e:
-        print(f"❌ [Stream Proxy] 未知错误: {e}")
-        raise HTTPException(status_code=500, detail=f"代理错误: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"获取音频流失败: {e}")
+
+    if audio_response.status_code not in (200, 206):
+        status = audio_response.status_code
+        audio_response.close()
+        raise HTTPException(status_code=status, detail=f"无法获取音频流: HTTP {status}")
+
+    content_type = audio_response.headers.get("Content-Type", "audio/mpeg")
+    content_length = audio_response.headers.get("Content-Length")
+    content_range = audio_response.headers.get("Content-Range")
+    resp_status = 206 if audio_response.status_code == 206 else 200
+
+    def audio_stream():
+        try:
+            for chunk in audio_response.iter_content(chunk_size=8192):
+                if chunk:
+                    yield chunk
+        except Exception as e:
+            print(f"❌ [Stream Proxy] 流式传输错误: {e}")
+        finally:
+            audio_response.close()
+
+    headers: Dict[str, str] = {
+        "Content-Type": content_type,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=3600",
+    }
+    if content_length:
+        headers["Content-Length"] = content_length
+    if content_range:
+        headers["Content-Range"] = content_range
+
+    return StreamingResponse(
+        audio_stream(),
+        status_code=resp_status,
+        media_type=content_type,
+        headers=headers,
+    )
 
 
-# === 核心：IP 会话缓存 ===
-# 格式: { "1.2.3.4": {"id": 123456, "time": 1700000000} }
-# ... (前面的代码保持不变) ...
-
-# ==========================================
-# 🔧 核心工具：IP 会话管理
-# ==========================================
-
-# 格式: { "114.5.1.4": {"id": 123456, "time": 1700000000} }
-ip_session_cache = {}
-
-def get_real_ip(request: Request) -> str:
-    """统一的 IP 提取逻辑，优先识别 Cloudflare"""
-    headers = request.headers
-    if "cf-connecting-ip" in headers:
-        return headers["cf-connecting-ip"]
-    if "x-forwarded-for" in headers:
-        return headers["x-forwarded-for"].split(",")[0].strip()
-    return request.client.host  # type: ignore
-
-def get_song_id_by_ip(request: Request):
-    """读取阶段：根据 IP 查 SongID (仅用于封面接口)"""
-    client_ip = get_real_ip(request)
-    session = ip_session_cache.get(client_ip)
-    if session:
-        # 10 分钟有效期
-        if time.time() - session["time"] > 600:
-            return None
-        return session["id"]
-    return None
-
-# ==========================================
-# 接口 1: VRChat 主入口 (处理音频 + 歌词 + B站视频)
-# ==========================================
-@router.get("/play/vrc")
+# ==================== VRChat 主入口 (/play/vrc & /play/vrc/cover) ====================
+@router.api_route("/play/vrc", methods=["GET", "HEAD"])
 async def play_vrc_main(
     request: Request,
-    background_tasks: BackgroundTasks, 
+    background_tasks: BackgroundTasks,
     id: Optional[str] = None,
     keywords: Optional[str] = None,
     level: str = "standard",
     unblock: bool = False,
     user: Optional[str] = None,
-    bvid: Optional[str] = None,  # B站视频BV号（兼容旧参数）
-    qn: int = 64  # B站视频清晰度
+    bvid: Optional[str] = None,
+    qn: int = 64,
 ):
     """
-    VRChat 主入口 - 支持网易云音乐和B站视频
-    
-    智能参数识别：
-    - id 为纯数字 -> 网易云音乐播放
-    - id 以 BV 开头（不区分大小写）-> B站视频播放
-    - bvid 参数（兼容旧接口）-> B站视频播放
-    - keywords -> 网易云音乐搜索播放
+    VRChat 主入口（支持 GET / HEAD、网易云音乐与 B站视频、完整 B站 URL / b23.tv、
+    全平台播放器 UA 识别、no-store + Vary 缓存控制与非空字符串 JSON 保证）
     """
-    
-    # ==========================================
-    # 🎯 智能识别 id 参数类型
-    # ==========================================
-    detected_bvid = None
-    
-    # 1. 优先检查 bvid 参数（兼容旧接口）
+    validate_level(level)
+    client_ip = get_real_ip(request)
+
+    # 1. 检测 B站视频请求（bvid 参数 / BV 号 / bilibili.com 完整链接 / b23.tv 短链）
+    is_bili_intent = False
+    detected_bvid: Optional[str] = None
+
     if bvid is not None and bvid.strip():
-        detected_bvid = bvid.strip()
-        print(f"🎬 [智能识别] 检测到 bvid 参数: {detected_bvid}")
-    
-    # 2. 检查 id 参数，判断是 BV 号还是歌曲 ID
+        is_bili_intent, detected_bvid = await detect_bvid_async(bvid)
+        if not is_bili_intent:
+            is_bili_intent = True
     elif id is not None and id.strip():
-        id_stripped = id.strip()
-        # 检查是否以 BV 开头（不区分大小写）
-        if id_stripped.upper().startswith('BV'):
-            detected_bvid = id_stripped
-            print(f"🎬 [智能识别] id 参数识别为 B站视频: {detected_bvid}")
-        else:
-            # 不是 BV 开头，保持原样，后续作为歌曲 ID 处理
-            print(f"🎵 [智能识别] id 参数识别为网易云歌曲: {id_stripped}")
-    
-    # ==========================================
-    # 🎬 分支 0: B站视频播放
-    # ==========================================
-    if detected_bvid:
+        is_bili_intent, detected_bvid = await detect_bvid_async(id)
+
+    if is_bili_intent:
+        if not detected_bvid:
+            raise HTTPException(status_code=400, detail="无效的 B站 BV 号或链接")
+        # 切到 B 站视频时清空旧网易云封面会话，防止 /play/vrc/cover 残留上一首歌封面
+        clear_ip_session(client_ip)
+
         try:
-            if bili_video_handler is None:
-                raise HTTPException(status_code=500, detail="B站视频处理器未初始化")
-            
-            # 加载已保存的cookies（如果有）
-            cookie_dict = BiliCookieManager.load_cookie()
-            cookies = None
-            if cookie_dict:
-                cookies = BiliCookieManager.dict_to_cookiejar(cookie_dict)
-            
-            # 获取视频播放URL
-            video_url = bili_video_handler.getPlayUrl(detected_bvid, qn, cookies)
-            
-            print(f"✅ [B站视频] 重定向到视频流: {detected_bvid} (qn={qn})")
-            
-            # 重定向到视频流URL
-            return RedirectResponse(url=video_url, status_code=302)
-            
+            handler = _ensure_bili_video_handler()
+            cookie_dict = await asyncio.to_thread(BiliCookieManager.load_cookie)
+            cookies = BiliCookieManager.dict_to_cookiejar(cookie_dict) if cookie_dict else None
+            video_url = await asyncio.to_thread(handler.getPlayUrl, detected_bvid, qn, cookies)
+            return RedirectResponse(
+                url=video_url,
+                status_code=302,
+                headers={
+                    "Cache-Control": "no-store, no-cache, must-revalidate",
+                    "Pragma": "no-cache",
+                    "Vary": "User-Agent, Range",
+                },
+            )
         except ValueError as e:
-            # 参数错误或视频不存在
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
             print(f"❌ 获取B站视频流失败: {e}")
-            raise HTTPException(status_code=500, detail=f"获取视频流失败: {str(e)}")
-    
-    # ==========================================
-    # 🎵 分支 1: 网易云音乐播放
-    # ==========================================
-    
-    # 0. 如果 id 参数是URL，先提取出真实ID
+            raise HTTPException(status_code=500, detail=f"获取视频流失败: {e}")
+
+    # 2. 网易云音乐分支
     if id:
         id = extract_song_id_from_url(id)
-    
-    # 1. 优先处理 ID 绑定逻辑
+
     if user:
         if id:
-            # 保存用户绑定的ID和MV参数
-            user_id_bindings[user] = {"id": id, "mv": True}  # /play/vrc接口不支持mv参数，默认True
-            print(f"💾 [用户绑定] 用户 '{user}' 绑定到 ID: {id}, MV: True")
-        elif user in user_id_bindings and not id and not keywords:
-            # 恢复用户绑定的ID（这里不需要恢复MV参数，因为/play/vrc不使用）
-            binding = user_id_bindings[user]
-            if isinstance(binding, dict):
-                id = binding.get("id")
-            else:
-                # 兼容旧格式（只有ID的情况）
-                id = binding
-            print(f"🔗 [用户绑定] 用户 '{user}' 使用绑定的 ID: {id}")
+            set_user_binding_record(user, id, True)
+        elif not id and not keywords:
+            binding = get_user_binding_record(user)
+            if binding:
+                id = str(binding.get("id")) if binding.get("id") is not None else None
 
-    # 2. 解析目标 Song ID
-    target_id = id 
+    target_id: Any = id
     if keywords and (not target_id or not str(target_id).isdigit()):
         try:
-            res = UserInteractive.searchSong(keywords, limit=1)
-            songs = res.get("result", {}).get("songs", [])
-            if songs: target_id = songs[0].get("id")
-        except: pass
+            res = await asyncio.to_thread(UserInteractive.searchSong, keywords, 1)
+            songs = (res or {}).get("result", {}).get("songs", [])
+            if songs:
+                target_id = songs[0].get("id")
+        except Exception:
+            pass
 
     if not target_id:
         raise HTTPException(status_code=400, detail="ID Missing")
 
-    target_id = int(target_id)
-    client_ip = get_real_ip(request)
+    try:
+        parsed_song_id = int(str(target_id).strip())
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="无效的歌曲 ID")
+
     headers = request.headers
     user_agent = headers.get("user-agent", "").lower()
-    range_header = headers.get("range") 
+    range_header = headers.get("range")
+    is_player_request = bool(range_header) or any(ua in user_agent for ua in PLAYER_UA_KEYWORDS)
 
-    is_player_request = range_header or any(ua in user_agent for ua in ["nsplayer", "wmfsdk", "lav", "altstream"])
-
-    # ==========================================
-    # 🎬 分支 A: 音频播放器请求 -> 直接重定向
-    # ==========================================
+    # 分支 A: 播放器请求 -> 302 重定向到音频直链
     if is_player_request:
-        cookie = load_cookie()
-        audio_res = UserInteractive.getDownloadUrl(target_id, level, unblock, cookie)
-        mp3_url = audio_res.get("url")
-        
+        cookie = await asyncio.to_thread(load_cookie)
+        audio_res = await asyncio.to_thread(UserInteractive.getDownloadUrl, parsed_song_id, level, unblock, cookie)
+        mp3_url = (audio_res or {}).get("url")
         if mp3_url:
-            # 🛠️ 修复：删除了这里的 import time，直接使用全局的 time 模块
-            separator = "&" if "?" in mp3_url else "?"
-            # 添加 _t=时间戳，强制播放器认为这是一个新文件
-            final_url = f"{mp3_url}{separator}_t={int(time.time())}"
-            
-            print(f"🔊 [Player] 播放请求: ID={target_id} -> 重定向音频 (已加防缓存戳)")
+            final_url = _append_cache_buster_if_safe(mp3_url)
             return RedirectResponse(
-                url=final_url, 
+                url=final_url,
                 status_code=302,
                 headers={
                     "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-                    "Pragma": "no-cache"
-                }
+                    "Pragma": "no-cache",
+                    "Vary": "User-Agent, Range",
+                },
             )
-        print(f"❌ [Player] 音频获取失败: ID={target_id}")
-        raise HTTPException(404, "Audio URL Not Found")
+        raise HTTPException(status_code=404, detail="Audio URL Not Found")
 
-    # ==========================================
-    # 📝 分支 B: Udon 脚本请求 -> 返回 JSON 歌词
-    # ==========================================
-    # 记录 IP 和 ID 的对应关系，供封面接口使用
-    # 这里直接使用全局的 time 模块，不会再报错了
-    ip_session_cache[client_ip] = {
-        "id": target_id,
-        "time": time.time()
-    }
-    print(f"📝 [Udon] 脚本请求: ID={target_id} -> 更新 Session 并返回歌词")
+    # 分支 B: Udon 脚本请求 -> 更新 IP 会话并返回 JSON 歌词
+    set_ip_session(client_ip, parsed_song_id)
 
     song_name = "未知歌曲"
     artist_name = "未知歌手"
     try:
-        detail = UserInteractive.getSongDetail(str(target_id))
+        detail = await get_song_detail_cached_async(parsed_song_id)
         if detail and detail.get("songs"):
-            song = detail["songs"][0]
-            song_name = song.get("name", "未知歌曲")
-            artist_name = ", ".join([ar.get("name", "未知歌手") for ar in song.get("ar", [])])
-    except: pass
+            song = detail["songs"][0] or {}
+            raw_name = song.get("name")
+            if isinstance(raw_name, str) and raw_name.strip():
+                song_name = raw_name
+            ar_list = song.get("ar") or []
+            artist_names = [
+                str(ar.get("name"))
+                for ar in ar_list
+                if isinstance(ar, dict) and isinstance(ar.get("name"), str) and ar.get("name").strip()
+            ]
+            if artist_names:
+                artist_name = ", ".join(artist_names)
+    except Exception:
+        pass
 
-    success, lrc_text, trans_lrc_text, error = fetch_lyrics_with_retry(target_id, max_retries=5, timeout=15)
-    
+    success, lrc_text, trans_lrc_text, _error = await fetch_lyrics_for_vrc_async(parsed_song_id)
     if not success:
-        lrc_text = f"[00:00.00] 歌词加载失败 ID:{target_id}"
+        lrc_text = f"[00:00.00] 歌词加载失败 ID:{parsed_song_id}"
         trans_lrc_text = ""
-    
+
     return JSONResponse(
         content={
-            "songName": song_name,
-            "artist": artist_name,
-            "lyric": lrc_text,
-            "transLyric": trans_lrc_text
+            "songName": str(song_name or "未知歌曲"),
+            "artist": str(artist_name or "未知歌手"),
+            "lyric": str(lrc_text or ""),
+            "transLyric": str(trans_lrc_text or ""),
         },
         headers={
             "Access-Control-Allow-Origin": "*",
-            "Cache-Control": "public, max-age=86400"
-        }
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "Vary": "User-Agent, Range",
+        },
     )
 
-# ==========================================
-# 接口 2: 静态图片代理 (通过 IP 识别 ID)
-# ==========================================
+
 @router.get("/play/vrc/cover")
-def play_vrc_cover_proxy(request: Request):
-    """通过 IP 查找刚才 Udon 脚本注册的 ID，返回封面"""
-    song_id = get_song_id_by_ip(request)
-    
+async def play_vrc_cover_proxy(request: Request, id: Optional[str] = Query(None, description="可选显式歌曲ID")):
+    """封面代理：支持显式 ?id= 参数，未提供时兼容回退至 IP 会话缓存"""
+    song_id: Optional[int] = None
+    if id is not None and id.strip():
+        extracted = extract_song_id_from_url(id)
+        try:
+            song_id = int(extracted)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="无效的歌曲 ID")
+    else:
+        song_id = get_song_id_by_ip(request)
+
     if not song_id:
-        print(f"🖼️ [Cover] Session 未命中, IP: {get_real_ip(request)}")
         return Response(status_code=404)
 
     try:
-        detail = UserInteractive.getSongDetail(str(song_id))
+        detail = await get_song_detail_cached_async(song_id)
         if not (detail and detail.get("songs")):
             return Response(status_code=404)
-            
-        cover_url = detail["songs"][0]["al"]["picUrl"]
-        if cover_url:
-            if "?" in cover_url: cover_url = cover_url.split("?")[0]
-            cover_url += "?param=512y512" # 强制缩小提升加载速度
-            
-        img_resp = requests.get(cover_url, timeout=10)
+
+        album = (detail["songs"][0] or {}).get("al") or {}
+        cover_url = album.get("picUrl")
+        if not cover_url:
+            return Response(status_code=404)
+
+        if "?" in cover_url:
+            cover_url = cover_url.split("?", 1)[0]
+        cover_url += "?param=512y512"
+
+        img_resp = await asyncio.to_thread(requests.get, cover_url, timeout=10)
+        if img_resp.status_code != 200:
+            return Response(status_code=404 if img_resp.status_code == 404 else 502)
+
+        content_type = (img_resp.headers.get("content-type") or "").lower()
+        if not content_type.startswith("image/"):
+            return Response(status_code=502)
+
         return Response(
-            content=img_resp.content, 
-            media_type=img_resp.headers.get("content-type", "image/jpeg"),
-            headers={"Cache-Control": "no-cache, no-store"}
+            content=img_resp.content,
+            media_type=content_type.split(";", 1)[0].strip(),
+            headers={"Cache-Control": "no-cache, no-store"},
         )
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ [Cover] 获取失败: {e}")
-        return Response(status_code=500)
-
-# ============================
-# 调试接口：查看当前缓存
-# ============================
-@router.get("/debug/session")
-def debug_session():
-    return ip_session_cache
+        return Response(status_code=502)
 
 
+# ==================== 歌词与搜索接口 ====================
 @router.get("/lyric")
 async def get_lyric(id: int):
-    """9. 获取歌词 (代理 lyrics.0061226.xyz) - 支持本地缓存"""
-    # 1. 尝试从缓存获取
-    cached_data = db.get_lyrics(id)
-    if cached_data:
-        print(f"💾 [Cache] 命中歌词缓存 ID: {id}")
-        return cached_data
+    """获取歌词（统一缓存结构，带本地 NeteaseCloudMusicApi 回退）"""
+    ok, data, error = await fetch_lyrics_payload_async(id, max_retries=2, timeout=10)
+    if ok and data:
+        return create_json_response(data)
+    raise HTTPException(status_code=502, detail=f"歌词请求失败: {error or '未知错误'}")
 
-    # 使用重试机制获取完整歌词数据
-    for attempt in range(3):  # 最多重试3次
-        try:
-            if attempt > 0:
-                wait_time = min(2 ** attempt, 8)
-                print(f"🔄 [歌词API] 重试第 {attempt + 1}/3 次，等待 {wait_time}秒... ID:{id}")
-                time.sleep(wait_time)
-            
-            print(f"🎵 [歌词API] 请求完整歌词数据 ID:{id} (尝试 {attempt + 1}/3, 超时:15s)")
-            url = f"https://lyrics.0061226.xyz/api/lyric?id={id}"
-            resp = requests.get(url, timeout=15)
-            data = resp.json()
-            
-            # 增加判断逻辑
-            if data.get("code") == 200:
-                lyrics_data = data.get("data", {}).get("lyrics", {})
-                yrc = lyrics_data.get("yrc")
-                lrc = lyrics_data.get("lrc")
-                tlyric = lyrics_data.get("tlyric")
-
-                if yrc and yrc.get("lyric"):
-                    print(f"✅ [歌词API] ID:{id} 包含逐字歌词 (YRC)")
-                    # 尝试处理翻译匹配
-                    if tlyric and tlyric.get("lyric"):
-                        processed_lyrics = process_lyrics_matching(yrc["lyric"], tlyric["lyric"])
-                        # 将处理后的歌词放入返回数据中，方便客户端直接使用
-                        data["data"]["lyrics"]["processed"] = processed_lyrics
-                        print(f"✅ [歌词API] 已合并翻译 ({len(processed_lyrics)} 行)")
-
-                elif lrc and lrc.get("lyric"):
-                    print(f"⚠️ [歌词API] ID:{id} 仅包含普通歌词 (LRC)")
-                else:
-                    print(f"❌ [歌词API] ID:{id} 未找到有效歌词")
-                
-                # 保存到缓存 (仅当获取成功时)
-                db.save_lyrics(id, data)
-                print(f"✅ [歌词API] 成功获取并缓存歌词 ID:{id} (尝试 {attempt + 1}/3)")
-                return create_json_response(data)
-            else:
-                error_msg = f"API返回错误: code={data.get('code')}, msg={data.get('message', '未知错误')}"
-                print(f"⚠️ [歌词API] {error_msg} ID:{id} (尝试 {attempt + 1}/3)")
-                if attempt == 2:  # 最后一次重试失败
-                    raise HTTPException(status_code=500, detail=error_msg)
-                    
-        except (requests.Timeout, requests.ConnectionError) as e:
-            error_msg = f"网络超时: {str(e)}"
-            print(f"⚠️ [歌词API] {error_msg} ID:{id} (尝试 {attempt + 1}/3)")
-            if attempt == 2:  # 最后一次重试失败
-                raise HTTPException(status_code=500, detail=f"歌词请求失败 (重试3次): {error_msg}")
-        except requests.RequestException as e:
-            error_msg = f"请求异常: {str(e)}"
-            print(f"⚠️ [歌词API] {error_msg} ID:{id} (尝试 {attempt + 1}/3)")
-            if attempt == 2:  # 最后一次重试失败
-                raise HTTPException(status_code=500, detail=f"歌词请求失败 (重试3次): {error_msg}")
-        except Exception as e:
-            error_msg = f"未知错误: {str(e)}"
-            print(f"❌ [歌词API] {error_msg} ID:{id} (尝试 {attempt + 1}/3)")
-            raise HTTPException(status_code=500, detail=error_msg)
 
 @router.get("/search")
-async def search_song(
-    keywords: str,
-    limit: int = 10,
-    offset: int = 0
-):
-    """
-    10. 搜索歌曲列表（返回JSON格式）
-    
-    根据关键词搜索歌曲，返回歌曲列表供用户选择
-    
-    参数:
-        keywords: 搜索关键词（必填）
-        limit: 返回结果数量限制，默认10
-        offset: 分页偏移量，默认0
-    """
-    print(f"🔍 搜索歌曲列表: {keywords}")
-    
+async def search_song(keywords: str, limit: int = 10, offset: int = 0):
+    """搜索歌曲列表"""
     try:
-        # 执行搜索
-        result = retry_request(UserInteractive.searchSong, keywords, limit=limit, offset=offset, type=1)
-        
+        result = await async_retry_request(
+            UserInteractive.searchSong,
+            keywords,
+            limit=limit,
+            offset=offset,
+            type=1,
+            max_retries=2,
+        )
         if not result or result.get("code") != 200:
-            return create_json_response({
-                "code": 404,
-                "message": "搜索失败",
-                "songs": []
-            }, 404)
-        
-        songs = result.get("result", {}).get("songs", [])
+            return create_json_response({"code": 404, "message": "搜索失败", "songs": []}, 404)
+
+        songs = (result.get("result") or {}).get("songs") or []
         if not songs:
-            return create_json_response({
-                "code": 200,
-                "message": "未找到相关歌曲",
-                "songs": []
-            })
-        
-        # 格式化歌曲列表
+            return create_json_response({"code": 200, "message": "未找到相关歌曲", "songs": []})
+
         formatted_songs = []
         for song in songs:
+            ar_list = song.get("ar") or []
+            al_obj = song.get("al") or {}
             formatted_songs.append({
                 "id": song.get("id"),
-                "name": song.get("name"),
-                "artist": ", ".join([ar.get("name", "") for ar in song.get("ar", [])]),
-                "album": song.get("al", {}).get("name", ""),
+                "name": song.get("name") or "",
+                "artist": ", ".join([str(ar.get("name") or "") for ar in ar_list if isinstance(ar, dict)]),
+                "album": al_obj.get("name") or "",
                 "duration": song.get("dt", 0),
-                "picUrl": song.get("al", {}).get("picUrl", ""),
+                "picUrl": al_obj.get("picUrl") or "",
                 "mvId": song.get("mv", 0),
-                "fee": song.get("fee", 0)
+                "fee": song.get("fee", 0),
             })
-        
-        print(f"✅ 找到 {len(formatted_songs)} 首歌曲")
+
         return create_json_response({
             "code": 200,
             "message": "搜索成功",
             "songs": formatted_songs,
-            "total": len(formatted_songs)
+            "total": len(formatted_songs),
         })
-        
     except Exception as e:
-        print(f"❌ 搜索失败: {e}")
-        return create_json_response({
-            "code": 500,
-            "message": f"搜索错误: {str(e)}",
-            "songs": []
-        }, 500)
+        return create_json_response({"code": 500, "message": f"搜索错误: {e}", "songs": []}, 500)
+
 
 @router.get("/vrcsearch")
 async def vrc_search_song(
+    request: Request,
     keywords: str,
     level: str = "standard",
     simple: bool = False,
     use_gpu: bool = True,
-    threads: int | None = None,
-    gpu_device: str | None = None,
-    mv: bool = True
+    threads: Optional[int] = None,
+    gpu_device: Optional[str] = None,
+    mv: bool = True,
+    access_token: Optional[str] = Query(None),
+    access_hash: Optional[str] = Query(None),
 ):
-    """
-    10b. VRChat搜索快捷方式 - 搜索第一首歌曲并重定向到视频
-    
-    自动搜索关键词，获取第一首歌曲，重定向到 /video API
-    
-    参数:
-        keywords: 搜索关键词（必填）
-        level: 音质等级 (standard/higher/exhigh/lossless)
-        simple: 是否使用简化模式（无字幕）
-        use_gpu: 是否使用硬件加速
-        threads: FFmpeg线程数
-        gpu_device: GPU设备路径
-        mv: 是否优先尝试MV
-    """
-    print(f"🔍 [VRCSearch] 搜索并重定向: {keywords}")
-    
+    """搜索第一首歌曲并重定向到 /video（校验参数并透传鉴权令牌）"""
+    validate_level(level)
+    validate_gpu_device(gpu_device)
+
     try:
-        # 执行搜索
-        result = retry_request(UserInteractive.searchSong, keywords, limit=1, offset=0, type=1)
-        
+        result = await async_retry_request(
+            UserInteractive.searchSong,
+            keywords,
+            limit=1,
+            offset=0,
+            type=1,
+            max_retries=2,
+        )
         if not result or result.get("code") != 200:
             raise HTTPException(status_code=404, detail="搜索失败")
-        
-        songs = result.get("result", {}).get("songs", [])
+
+        songs = (result.get("result") or {}).get("songs") or []
         if not songs:
             raise HTTPException(status_code=404, detail="未找到相关歌曲")
-        
-        # 获取第一首歌曲的ID
-        first_song = songs[0]
-        song_id = first_song.get("id")
-        song_name = first_song.get("name")
-        artist_name = first_song.get("ar", [{}])[0].get("name", "未知歌手")
-        print(f"✅ [VRCSearch] 匹配: {song_name} - {artist_name} (ID: {song_id})")
-        
-        # 构建重定向URL
-        from urllib.parse import urlencode
-        params = {
+
+        song_id = songs[0].get("id")
+        params: Dict[str, Any] = {
             "id": song_id,
             "level": level,
             "mv": "1" if mv else "0",
             "use_gpu": "1" if use_gpu else "0",
         }
-        
         if simple:
             params["simple"] = "1"
         if threads:
             params["threads"] = threads
         if gpu_device:
             params["gpu_device"] = gpu_device
-        
+
+        forwarded_token = access_token or access_hash
+        if forwarded_token:
+            params["access_token"] = forwarded_token
+
         redirect_url = f"/video?{urlencode(params)}"
-        print(f"🔗 [VRCSearch] 重定向到: {redirect_url}")
-        
         return RedirectResponse(url=redirect_url, status_code=302)
-        
     except HTTPException:
         raise
     except Exception as e:
-        print(f"❌ [VRCSearch] 错误: {e}")
-        raise HTTPException(status_code=500, detail=f"搜索错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"搜索错误: {e}")
 
-@router.get("/video/cache/clear")
-async def clear_video_cache():
-    """11. 清理视频缓存"""
-    import shutil
-    try:
+
+# ==================== 视频缓存与视频生成接口 ====================
+@router.post("/video/cache/clear")
+async def clear_video_cache(_token: str = Depends(require_admin)):
+    """清理视频缓存（仅允许 POST 且需要管理员鉴权）"""
+    def _clear() -> Dict[str, Any]:
         cache_dir = VideoGenerator.CACHE_DIR
         if os.path.exists(cache_dir):
-            # 统计文件数量和大小
-            file_count = len([f for f in os.listdir(cache_dir) if f.endswith('.mp4')])
-            total_size = sum(os.path.getsize(os.path.join(cache_dir, f)) 
-                           for f in os.listdir(cache_dir) if f.endswith('.mp4'))
-            
-            # 删除缓存目录
+            mp4_files = [f for f in os.listdir(cache_dir) if f.endswith(".mp4")]
+            total_size = sum(os.path.getsize(os.path.join(cache_dir, f)) for f in mp4_files)
             shutil.rmtree(cache_dir)
             os.makedirs(cache_dir, exist_ok=True)
-            
             return {
                 "success": True,
-                "message": f"已清理 {file_count} 个缓存文件，释放 {total_size / 1024 / 1024:.2f} MB 空间"
+                "message": f"已清理 {len(mp4_files)} 个缓存文件，释放 {total_size / 1024 / 1024:.2f} MB 空间",
             }
         return {"success": True, "message": "缓存目录不存在"}
+
+    try:
+        return await asyncio.to_thread(_clear)
     except Exception as e:
         return {"success": False, "error": str(e)}
 
+
 @router.get("/video/cache/info")
-async def get_cache_info():
-    """12. 获取缓存信息"""
-    try:
+async def get_cache_info(_token: str = Depends(require_admin)):
+    """获取视频缓存统计信息（需要管理员鉴权，不暴露服务器本地绝对路径）"""
+    def _info() -> Dict[str, Any]:
         cache_dir = VideoGenerator.CACHE_DIR
         if not os.path.exists(cache_dir):
-            return {"exists": False, "files": 0, "size_mb": 0}
-        
-        files = [f for f in os.listdir(cache_dir) if f.endswith('.mp4')]
+            return {"exists": False, "files": 0, "size_mb": 0, "quota_mb": ncm_config.VIDEO_CACHE_MAX_SIZE_MB}
+        files = [f for f in os.listdir(cache_dir) if f.endswith(".mp4")]
         total_size = sum(os.path.getsize(os.path.join(cache_dir, f)) for f in files)
-        
         return {
             "exists": True,
-            "path": cache_dir,
             "files": len(files),
-            "size_mb": round(total_size / 1024 / 1024, 2)
+            "size_mb": round(total_size / 1024 / 1024, 2),
+            "quota_mb": ncm_config.VIDEO_CACHE_MAX_SIZE_MB,
         }
+
+    try:
+        return await asyncio.to_thread(_info)
     except Exception as e:
         return {"error": str(e)}
 
-def cleanup_file(path: str):
-    """后台任务：清理临时文件"""
-    try:
-        if os.path.exists(path):
-            os.remove(path)
-            print(f"🗑️ 已清理临时文件: {path}")
-    except Exception as e:
-        print(f"⚠️ 清理临时文件失败: {e}")
 
 @router.get("/video")
 async def generate_video_for_vrchat(
+    request: Request,
     background_tasks: BackgroundTasks,
     id: Optional[int] = None,
     keywords: Optional[str] = None,
@@ -1519,729 +1544,297 @@ async def generate_video_for_vrchat(
     gpu_device: Optional[str] = None,
     mv: bool = True,
     user: Optional[str] = None,
-    access_password: Optional[str] = Cookie(None),
-    access_hash: Optional[str] = Query(None)
 ):
-    """
-    13. 生成MP4视频 (VRChat USharpVideo专用) - **需要访问密码**
-    
-    参数:
-        id: 歌曲ID
-        keywords: 搜索关键词（如果没有提供id）
-        level: 音质等级 (standard/higher/exhigh/lossless)
-        unblock: 是否开启解灰模式
-        simple: 是否使用简化模式（无字幕，生成更快）
-        use_gpu: 是否使用硬件加速（默认True，自动检测并降级）
-        threads: 手动指定FFmpeg线程数，留空让FFmpeg自行分配
-        gpu_device: Linux VAAPI 设备路径，例如 /dev/dri/renderD128
-        mv: 是否优先尝试获取MV（默认True，设为False跳过MV检查）
-        user: 用户标识（用于绑定最后播放的歌曲ID）
-        access_password: 访问密码hash（通过Cookie传递）
-        access_hash: 访问密码hash（通过URL参数传递，优先级高于Cookie）
-        
-    返回:
-        MP4视频文件流或MV直链重定向
-    """
-    request_start_time = time.time()
-    print(f"\n{'='*60}")
-    print(f"🎬 [视频请求] ID={id}, keywords={keywords}, level={level}, mv={mv}, user={user}")
-    
-    # 验证访问密码或hash
-    if not verify_access_password(access_password, access_hash):
-        print(f"❌ [视频请求] 访问密码验证失败")
-        raise HTTPException(status_code=403, detail="需要访问密码。请先在Web UI中登录，或在URL中提供access_hash参数。")
-    
-    # 处理用户绑定逻辑
+    """生成 MP4 视频（需要有效会话令牌，严格校验 level/gpu_device）"""
+    if not verify_access_session(request):
+        raise HTTPException(
+            status_code=403,
+            detail="需要访问令牌。请先在 Web UI 中登录，或在 URL 中提供有效的 access_token 参数。",
+        )
+
+    validate_level(level)
+    safe_gpu = validate_gpu_device(gpu_device)
+
     if user:
         if id:
-            # 如果同时提供了 user 和 id，保存绑定关系（包括ID和MV参数）
-            user_id_bindings[user] = {"id": id, "mv": mv}
-            print(f"💾 [用户绑定] 用户 '{user}' 绑定到 ID: {id}, MV: {mv}")
-        elif user in user_id_bindings:
-            # 如果只提供了 user，使用之前绑定的 id 和 mv 参数
-            binding = user_id_bindings[user]
-            if isinstance(binding, dict):
-                id = int(binding.get("id", 0))  # type: ignore
-                # 只有在未明确指定mv参数时才使用绑定的值
-                # 检查mv参数是否为默认值（True）且URL中没有明确指定
-                saved_mv = binding.get("mv", True)
-                mv = saved_mv  # 使用保存的MV参数
-                print(f"🔗 [用户绑定] 用户 '{user}' 使用绑定的 ID: {id}, MV: {mv}")
-            else:
-                # 兼容旧格式（只有ID的情况）
-                id = int(binding)  # type: ignore
-                print(f"🔗 [用户绑定] 用户 '{user}' 使用绑定的 ID: {id} (旧格式，MV保持默认)")
-    
+            set_user_binding_record(user, id, mv)
+        else:
+            binding = get_user_binding_record(user)
+            if binding:
+                id = int(binding.get("id", 0)) or None
+                mv = bool(binding.get("mv", True))
+
     if not id and not keywords:
-        print(f"❌ [视频请求] 缺少必要参数")
         raise HTTPException(status_code=400, detail="必须提供 id 或 keywords 参数")
 
     song_id = id
-
-    # 如果提供了 keywords，进行搜索
     if keywords and not song_id:
-        print(f"🔍 收到视频搜索请求: {keywords}")
-        search_result = UserInteractive.searchSong(keywords, limit=1)
-        
+        search_result = await asyncio.to_thread(UserInteractive.searchSong, keywords, 1)
         if not search_result or search_result.get("code") != 200:
             raise HTTPException(status_code=404, detail="搜索失败")
-            
-        songs = search_result.get("result", {}).get("songs", [])
+        songs = (search_result.get("result") or {}).get("songs") or []
         if not songs:
             raise HTTPException(status_code=404, detail="未找到相关歌曲")
-            
-        first_song = songs[0]
-        song_id = first_song.get("id")
-        song_name = first_song.get("name")
-        artist_name = first_song.get("ar", [{}])[0].get("name", "未知歌手")
-        print(f"✅ 搜索匹配: {song_name} - {artist_name} (ID: {song_id})")
-    
+        song_id = songs[0].get("id")
+
     try:
-        song_id = int(song_id)  # type: ignore
+        parsed_song_id = int(song_id)  # type: ignore[arg-type]
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="无效的歌曲 ID")
 
-    # 🎬 优先尝试获取 MV（除非明确指定 mv=0）
+    # 1. 优先尝试 MV
     if mv:
         try:
-            song_detail = retry_request(
-                UserInteractive.getSongDetail,
-                str(song_id),
-                max_retries=2  # 缓存命中时重试次数少一些
-            )
-            # print("DEBUG: ")
-            # print(song_detail)
-            mv_id = song_detail['songs'][0]['mv']  # type: ignore
-            if mv_id == 0:
-              print(f"⚠️ MV 不存在，降级使用音频生成视频")
-            else:
-              print(f"🎥 尝试获取 MV: 歌曲ID={mv_id}")
-              mv_url_api = f"{API_BASE_URL}mv/url?id={mv_id}"
-              # print(f"DEBUG: {mv_url_api}")
-              mv_response = retry_request(
-                  requests.get,
-                  mv_url_api,
-                  max_retries=2,  # MV 检查失败可快速降级，不需要太多重试
-                  timeout=5
-              )
-              mv_data = mv_response.json()  # type: ignore
-              # print("DEBUG: ")
-              # print(mv_data)
-              
-              # 检查 MV 是否存在且有效
-              if (mv_data.get("code") == 200 and 
-                  mv_data.get("data") and 
-                  mv_data["data"].get("url") and 
-                  mv_data["data"].get("code") == 200):
-                  
-                  mv_url = mv_data["data"]["url"]
-                  mv_size = mv_data["data"].get("size", 0)
-                  mv_resolution = mv_data["data"].get("r", 0)
-                  print(f"✅ 找到 MV！分辨率={mv_resolution}p, 大小={mv_size / 1024 / 1024:.2f}MB")
-                  print(f"🔗 重定向到 MV: {mv_url[:100]}...")
-                  
-                  # 直接返回 MV 直链的重定向
-                  return RedirectResponse(
-                      url=mv_url,
-                      status_code=302,
-                      headers={
-                          "Cache-Control": "public, max-age=3600"
-                      }
-                  )
-              else:
-                  mv_code = mv_data.get("data", {}).get("code") if mv_data.get("data") else None
-                  print(f"⚠️ MV 不存在 (code={mv_code})，降级使用音频生成视频")
-                  
+            song_detail = await get_song_detail_cached_async(parsed_song_id)
+            mv_id = ((song_detail or {}).get("songs") or [{}])[0].get("mv", 0)
+            if mv_id:
+                mv_resp = await async_retry_request(
+                    requests.get,
+                    f"{ncm_config.API_BASE_URL}mv/url",
+                    params={"id": mv_id},
+                    max_retries=2,
+                    timeout=5,
+                )
+                mv_data = mv_resp.json()
+                mv_inner = mv_data.get("data") or {}
+                if mv_data.get("code") == 200 and mv_inner.get("url") and mv_inner.get("code") == 200:
+                    return RedirectResponse(
+                        url=mv_inner["url"],
+                        status_code=302,
+                        headers={"Cache-Control": "public, max-age=3600"},
+                    )
         except Exception as e:
             print(f"⚠️ MV 获取失败: {e}，降级使用音频生成视频")
-    else:
-        print(f"⏭️ 跳过 MV 检查（mv=0），直接生成视频")
 
-    # 🚀 优先检查缓存，避免不必要的上游请求
-    print(f"🔍 检查缓存: 歌曲ID={song_id}, 音质={level}, 模式={'简单' if simple else '完整'}")
-    cached_video = VideoGenerator._get_cached_video(song_id, level, with_lyrics=not simple)
+    # 2. 检查已有视频缓存
+    cached_video = await asyncio.to_thread(VideoGenerator._get_cached_video, parsed_song_id, level, not simple)
     if cached_video and os.path.exists(cached_video):
-        file_size = os.path.getsize(cached_video)
-        print(f"⚡ 缓存命中！直接返回视频文件 ({file_size / 1024 / 1024:.2f} MB)")
-        
-        # 获取歌曲名用于文件名（快速获取，不影响性能）
+        song_name = f"Song_{parsed_song_id}"
+        artist_name = "Unknown"
         try:
-            song_detail = retry_request(
-                UserInteractive.getSongDetail,
-                str(song_id),
-                max_retries=2  # 缓存命中时重试次数少一些
-            )
-            if song_detail.get("code") == 200 and song_detail.get("songs"):  # type: ignore
-                song_info = song_detail["songs"][0]  # type: ignore
-                song_name = song_info.get("name", "未知歌曲")
-                artist_name = song_info.get("ar", [{}])[0].get("name", "未知歌手")
-            else:
-                song_name = f"Song_{song_id}"
-                artist_name = "Unknown"
-        except:
-            song_name = f"Song_{song_id}"
-            artist_name = "Unknown"
-        
+            song_detail = await get_song_detail_cached_async(parsed_song_id)
+            if song_detail and song_detail.get("songs"):
+                song_info = song_detail["songs"][0]
+                song_name = song_info.get("name") or song_name
+                ar_list = song_info.get("ar") or []
+                if ar_list and ar_list[0].get("name"):
+                    artist_name = ar_list[0]["name"]
+        except Exception:
+            pass
+
         return FileResponse(
             cached_video,
             media_type="video/mp4",
             filename=f"{song_name} - {artist_name}.mp4",
-            headers={
-                "Accept-Ranges": "bytes",
-                "Cache-Control": "public, max-age=86400"
-            }
+            headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400"},
         )
-    
-    print(f"📥 缓存未命中，开始生成新视频...")
-    
+
+    # 3. 缓存未命中 -> 生成新视频
     try:
         thread_count = threads if threads and threads > 0 else None
-        # 1. 获取音频链接（带重试）
-        cookie = load_cookie()
-        print(f"🎵 准备获取音频URL: song_id={song_id}, level={level}")
-        audio_result = retry_request(
+        cookie = await asyncio.to_thread(load_cookie)
+        audio_result = await async_retry_request(
             UserInteractive.getDownloadUrl,
-            song_id, level, unblock, cookie,
-            max_retries=3
+            parsed_song_id,
+            level,
+            unblock,
+            cookie,
+            max_retries=2,
         )
-        
-        # 详细输出获取结果
-        print(f"🎵 音频获取结果: success={audio_result.get('success')}, has_url={bool(audio_result.get('url'))}")  # type: ignore
-        if audio_result.get("is_grey_unlocked"):  # type: ignore
-            print(f"🔓 使用灰色歌曲解锁API获取到音源")
-        
-        if not audio_result["success"]:  # type: ignore
-            error_msg = audio_result.get("error", "未知错误")  # type: ignore
-            error_data = audio_result.get("data", {})  # type: ignore
-            print(f"❌ 音频获取失败: {error_msg}")
-            if error_data:
-                print(f"📊 API返回数据: {error_data}")
-            raise HTTPException(
-                status_code=404, 
-                detail=f"无法获取歌曲链接: {error_msg}"
-            )
-        
-        if not audio_result.get("url"):  # type: ignore
-            print(f"❌ 音频URL为空，完整结果: {audio_result}")
-            raise HTTPException(
-                status_code=404, 
-                detail="无法获取歌曲链接: URL为空，可能是版权受限或歌曲不存在"
-            )
-        
-        audio_url = audio_result["url"]  # type: ignore
-        print(f"✅ 成功获取音频URL (song_id={song_id}): {audio_url[:100]}...")
-        
-        # 2. 获取歌曲详情（封面）- 带重试
-        song_detail = retry_request(
-            UserInteractive.getSongDetail,
-            str(song_id),
-            max_retries=3
-        )
-        if song_detail.get("code") != 200:  # type: ignore
+        if not audio_result.get("success") or not audio_result.get("url"):
+            raise HTTPException(status_code=404, detail=f"无法获取歌曲链接: {audio_result.get('error', '未知错误')}")
+        audio_url = audio_result["url"]
+
+        song_detail = await get_song_detail_cached_async(parsed_song_id)
+        if not song_detail or song_detail.get("code") != 200 or not song_detail.get("songs"):
             raise HTTPException(status_code=404, detail="无法获取歌曲详情")
-        
-        songs = song_detail.get("songs", [])  # type: ignore
-        if not songs:
-            raise HTTPException(status_code=404, detail="歌曲信息为空")
-        
-        song_info = songs[0]
-        cover_url = song_info.get("al", {}).get("picUrl")
-        song_name = song_info.get("name", "未知歌曲")
-        artist_name = song_info.get("ar", [{}])[0].get("name", "未知歌手")
-        
+
+        song_info = song_detail["songs"][0]
+        cover_url = (song_info.get("al") or {}).get("picUrl")
+        song_name = song_info.get("name") or "未知歌曲"
+        ar_list = song_info.get("ar") or []
+        artist_name = (ar_list[0].get("name") if ar_list else None) or "未知歌手"
         if not cover_url:
             raise HTTPException(status_code=404, detail="无法获取封面图片")
-        
-        # 3. 如果是简化模式，直接生成无字幕视频 - 在线程池中异步执行
+
+        loop = asyncio.get_running_loop()
+
+        async def _run_simple() -> str:
+            try:
+                return await asyncio.wait_for(
+                    loop.run_in_executor(
+                        video_executor,
+                        VideoGenerator.generate_video_simple,
+                        audio_url,
+                        cover_url,
+                        None,
+                        use_gpu,
+                        thread_count,
+                        safe_gpu,
+                        parsed_song_id,
+                        level,
+                    ),
+                    timeout=300.0,
+                )
+            except (asyncio.TimeoutError, TimeoutError):
+                raise HTTPException(status_code=504, detail="视频生成超时")
+
         if simple:
-            print("⚡ 使用简化模式生成视频（无字幕）- 使用线程池")
-            loop = asyncio.get_event_loop()
-            try:
-                # 添加超时保护（最多5分钟）
-                video_path = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        video_executor,
-                        VideoGenerator.generate_video_simple,
-                        audio_url,
-                        cover_url,
-                        None,
-                        use_gpu,
-                        thread_count,
-                        gpu_device,
-                        song_id,
-                        level
-                    ),
-                    timeout=300.0  # 5分钟超时
-                )
-                print(f"✅ 简化模式视频生成完成: {video_path}")
-            except asyncio.TimeoutError:
-                print(f"⏱️ 简化模式视频生成超时（5分钟）")
-                raise HTTPException(status_code=504, detail="视频生成超时")
-            except Exception as e:
-                print(f"❌ 简化模式视频生成失败: {type(e).__name__}: {e}")
-                raise
-            
-            # 验证文件存在
-            if not os.path.exists(video_path):
-                print(f"❌ 视频文件不存在: {video_path}")
-                raise HTTPException(status_code=500, detail="视频文件生成失败")
-            
-            file_size = os.path.getsize(video_path)
-            print(f"📦 返回视频文件: {video_path} ({file_size / 1024 / 1024:.2f} MB)")
-            
-            # 视频已持久化存储，无需清理
-            return FileResponse(
-                video_path,
-                media_type="video/mp4",
-                filename=f"{song_name} - {artist_name}.mp4",
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Cache-Control": "public, max-age=86400"  # 缓存1天
-                }
-            )
-        
-        # 4. 获取歌词（带重试）
-        lyric_url = f"https://lyrics.0061226.xyz/api/lyric?id={song_id}"
-        print(f"🔍 请求歌词: {lyric_url}")
-        lyric_response = retry_request(
-            requests.get,
-            lyric_url,
-            max_retries=3,
-            timeout=10
-        )
-        lyric_data = lyric_response.json()  # type: ignore
-        print(f"📄 歌词API响应: code={lyric_data.get('code')}")
-        
-        if lyric_data.get("code") != 200:
-            print(f"⚠️ 无法获取歌词 (code={lyric_data.get('code')})，使用简化模式 - 使用线程池")
-            loop = asyncio.get_event_loop()
-            try:
-                video_path = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        video_executor,
-                        VideoGenerator.generate_video_simple,
-                        audio_url,
-                        cover_url,
-                        None,
-                        use_gpu,
-                        thread_count,
-                        gpu_device,
-                        song_id,
-                        level
-                    ),
-                    timeout=300.0
-                )
-                print(f"✅ 降级简化模式视频生成完成: {video_path}")
-            except asyncio.TimeoutError:
-                print(f"⏱️ 降级简化模式视频生成超时（5分钟）")
-                raise HTTPException(status_code=504, detail="视频生成超时")
-            except Exception as e:
-                print(f"❌ 降级简化模式视频生成失败: {type(e).__name__}: {e}")
-                raise
-            
-            if not os.path.exists(video_path):
-                print(f"❌ 视频文件不存在: {video_path}")
-                raise HTTPException(status_code=500, detail="视频文件生成失败")
-            
-            file_size = os.path.getsize(video_path)
-            print(f"📦 返回视频文件: {video_path} ({file_size / 1024 / 1024:.2f} MB)")
-            
-            # 视频已持久化存储，无需清理
-            return FileResponse(
-                video_path,
-                media_type="video/mp4",
-                filename=f"{song_name} - {artist_name}.mp4",
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Cache-Control": "public, max-age=86400"  # 缓存1天
-                }
-            )
-        
-        lyrics_data = (lyric_data.get("data") or {}).get("lyrics") or {}
-        lrc_obj = lyrics_data.get("lrc") or {}
-        tlyric_obj = lyrics_data.get("tlyric") or {}
-        lrc = lrc_obj.get("lyric") if isinstance(lrc_obj, dict) else None
-        tlyric = tlyric_obj.get("lyric") if isinstance(tlyric_obj, dict) else None
-        
-        print(f"📝 歌词结构: lyrics_data类型={type(lyrics_data)}, lrc_obj类型={type(lrc_obj)}")
-        print(f"📝 歌词数据: lrc={'存在' if lrc else '空'} ({len(lrc) if lrc else 0} 字符), tlyric={'存在' if tlyric else '空'} ({len(tlyric) if tlyric else 0} 字符)")
-        
-        if not lrc:
-            print("⚠️ 歌词内容为空，使用简化模式 - 使用线程池")
-            loop = asyncio.get_event_loop()
-            try:
-                video_path = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        video_executor,
-                        VideoGenerator.generate_video_simple,
-                        audio_url,
-                        cover_url,
-                        None,
-                        use_gpu,
-                        thread_count,
-                        gpu_device,
-                        song_id,
-                        level
-                    ),
-                    timeout=300.0
-                )
-                print(f"✅ 无歌词简化模式视频生成完成: {video_path}")
-            except asyncio.TimeoutError:
-                print(f"⏱️ 无歌词简化模式视频生成超时（5分钟）")
-                raise HTTPException(status_code=504, detail="视频生成超时")
-            except Exception as e:
-                print(f"❌ 无歌词简化模式视频生成失败: {type(e).__name__}: {e}")
-                raise
-            
-            if not os.path.exists(video_path):
-                print(f"❌ 视频文件不存在: {video_path}")
-                raise HTTPException(status_code=500, detail="视频文件生成失败")
-            
-            file_size = os.path.getsize(video_path)
-            print(f"📦 返回视频文件: {video_path} ({file_size / 1024 / 1024:.2f} MB)")
-            
-            # 视频已持久化存储，无需清理
-            return FileResponse(
-                video_path,
-                media_type="video/mp4",
-                filename=f"{song_name} - {artist_name}.mp4",
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Cache-Control": "public, max-age=86400"  # 缓存1天
-                }
-            )
-        
-        # 5. 生成完整视频（带字幕）- 在线程池中异步执行
-        print("🎬 生成完整视频（带字幕）- 使用线程池")
-        loop = asyncio.get_event_loop()
-        try:
-            # 添加超时保护（最多10分钟，因为带字幕的视频生成更慢）
-            video_path = await asyncio.wait_for(
-                loop.run_in_executor(
-                    video_executor,
-                    VideoGenerator.generate_video,
-                    audio_url,
-                    cover_url,
-                    lrc,
-                    tlyric,
-                    song_name,
-                    artist_name,
-                    use_gpu,
-                    thread_count,
-                    gpu_device,
-                    song_id,
-                    level
-                ),
-                timeout=600.0  # 10分钟超时
-            )
-            print(f"✅ 完整视频生成完成: {video_path}")
-        except asyncio.TimeoutError:
-            print(f"⏱️ 完整视频生成超时（10分钟）")
-            raise HTTPException(status_code=504, detail="视频生成超时")
-        except Exception as e:
-            print(f"❌ 完整视频生成失败: {type(e).__name__}: {e}")
-            raise
-        
-        # 6. 返回视频文件
+            video_path = await _run_simple()
+        else:
+            ok, payload, _err = await fetch_lyrics_payload_async(parsed_song_id, max_retries=2, timeout=8)
+            lyrics_data = ((payload or {}).get("data") or {}).get("lyrics") or {}
+            lrc_obj = lyrics_data.get("lrc") or {}
+            tlyric_obj = lyrics_data.get("tlyric") or {}
+            lrc = lrc_obj.get("lyric") if isinstance(lrc_obj, dict) else None
+            tlyric = tlyric_obj.get("lyric") if isinstance(tlyric_obj, dict) else None
+
+            if not ok or not lrc:
+                video_path = await _run_simple()
+            else:
+                try:
+                    video_path = await asyncio.wait_for(
+                        loop.run_in_executor(
+                            video_executor,
+                            VideoGenerator.generate_video,
+                            audio_url,
+                            cover_url,
+                            lrc,
+                            tlyric,
+                            song_name,
+                            artist_name,
+                            use_gpu,
+                            thread_count,
+                            safe_gpu,
+                            parsed_song_id,
+                            level,
+                        ),
+                        timeout=600.0,
+                    )
+                except (asyncio.TimeoutError, TimeoutError):
+                    raise HTTPException(status_code=504, detail="视频生成超时")
+
         if not os.path.exists(video_path):
-            print(f"❌ 视频文件不存在: {video_path}")
             raise HTTPException(status_code=500, detail="视频文件生成失败")
-        
-        file_size = os.path.getsize(video_path)
-        print(f"📦 视频文件大小: {file_size / 1024 / 1024:.2f} MB")
-        elapsed = time.time() - request_start_time
-        print(f"✅ [视频请求] 处理完成，总耗时: {elapsed:.2f}秒")
-        print(f"{'='*60}\n")
-        
-        # 视频已持久化存储，无需清理
-        # 使用 FileResponse 直接返回文件
+
         return FileResponse(
             video_path,
             media_type="video/mp4",
             filename=f"{song_name} - {artist_name}.mp4",
-            headers={
-                "Accept-Ranges": "bytes",
-                "Cache-Control": "public, max-age=86400"  # 缓存1天
-            }
+            headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400"},
         )
-        
-    except HTTPException as he:
-        elapsed = time.time() - request_start_time
-        print(f"❌ [视频请求] HTTP异常: {he.detail} (耗时: {elapsed:.2f}秒)")
-        print(f"{'='*60}\n")
+    except HTTPException:
         raise
-    except asyncio.TimeoutError:
-        elapsed = time.time() - request_start_time
-        print(f"⏱️ [视频请求] 超时: 处理时间超过限制 (耗时: {elapsed:.2f}秒)")
-        print(f"{'='*60}\n")
-        raise HTTPException(status_code=504, detail="视频生成超时，请稍后重试")
     except Exception as e:
-        elapsed = time.time() - request_start_time
-        import traceback
-        error_trace = traceback.format_exc()
-        print(f"❌ [视频请求] 未知错误: {type(e).__name__}: {str(e)}")
-        print(f"📍 错误堆栈:\n{error_trace}")
-        print(f"⏱️ 耗时: {elapsed:.2f}秒")
-        print(f"{'='*60}\n")
-        raise HTTPException(status_code=500, detail=f"视频生成失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"视频生成失败: {e}")
 
 
+# ==================== 用户绑定接口 ====================
 @router.post("/api/user_binding")
 async def set_user_binding(
+    request: Request,
     user: str = Query(..., description="用户标识"),
     song_id: int = Query(..., description="歌曲ID"),
     mv: bool = Query(True, description="是否优先使用MV"),
-    access_password: str = Cookie(None),
-    access_hash: str = Query(None)
 ):
-    """
-    设置用户绑定 - 仅保存绑定关系，不播放视频
-    
-    参数:
-        user: 用户标识
-        song_id: 歌曲ID
-        mv: 是否优先使用MV（默认True）
-        access_password: 访问密码hash（通过Cookie传递）
-        access_hash: 访问密码hash（通过URL参数传递）
-        
-    返回:
-        绑定状态信息
-    """
-    # 验证访问密码或hash
-    if not verify_access_password(access_password, access_hash):
-        print(f"❌ [用户绑定] 访问密码验证失败")
-        raise HTTPException(status_code=403, detail="需要访问密码")
-    
-    # 保存绑定关系
-    user_id_bindings[user] = {"id": song_id, "mv": mv}
-    print(f"💾 [用户绑定API] 用户 '{user}' 绑定到歌曲ID: {song_id}, MV: {mv}")
-    
+    if not verify_access_session(request):
+        raise HTTPException(status_code=403, detail="需要访问令牌")
+
+    set_user_binding_record(user, song_id, mv)
     return {
         "code": 200,
         "message": "绑定成功",
-        "data": {
-            "user": user,
-            "song_id": song_id,
-            "mv": mv
-        }
+        "data": {"user": user, "song_id": song_id, "mv": mv},
     }
 
 
 @router.get("/api/user_binding")
-async def get_user_binding(
-    user: str = Query(..., description="用户标识"),
-    access_password: str = Cookie(None),
-    access_hash: str = Query(None)
-):
-    """
-    获取用户绑定信息
-    
-    参数:
-        user: 用户标识
-        access_password: 访问密码hash（通过Cookie传递）
-        access_hash: 访问密码hash（通过URL参数传递）
-        
-    返回:
-        用户绑定的歌曲信息
-    """
-    # 验证访问密码或hash
-    if not verify_access_password(access_password, access_hash):
-        raise HTTPException(status_code=403, detail="需要访问密码")
-    
-    if user in user_id_bindings:
-        binding = user_id_bindings[user]
-        if isinstance(binding, dict):
-            return {
-                "code": 200,
-                "data": {
-                    "user": user,
-                    "song_id": binding.get("id"),
-                    "mv": binding.get("mv", True)
-                }
-            }
-        else:
-            # 兼容旧格式
-            return {
-                "code": 200,
-                "data": {
-                    "user": user,
-                    "song_id": binding,
-                    "mv": True
-                }
-            }
-    else:
+async def get_user_binding(request: Request, user: str = Query(..., description="用户标识")):
+    if not verify_access_session(request):
+        raise HTTPException(status_code=403, detail="需要访问令牌")
+
+    binding = get_user_binding_record(user)
+    if binding:
         return {
-            "code": 404,
-            "message": "未找到绑定记录"
+            "code": 200,
+            "data": {"user": user, "song_id": binding.get("id"), "mv": binding.get("mv", True)},
         }
+    return {"code": 404, "message": "未找到绑定记录"}
 
 
 @router.delete("/api/user_binding")
-async def delete_user_binding(
-    user: str = Query(..., description="用户标识"),
-    access_password: str = Cookie(None),
-    access_hash: str = Query(None)
-):
-    """
-    删除用户绑定
-    
-    参数:
-        user: 用户标识
-        access_password: 访问密码hash（通过Cookie传递）
-        access_hash: 访问密码hash（通过URL参数传递）
-        
-    返回:
-        删除结果
-    """
-    # 验证访问密码或hash
-    if not verify_access_password(access_password, access_hash):
-        raise HTTPException(status_code=403, detail="需要访问密码")
-    
-    if user in user_id_bindings:
-        del user_id_bindings[user]
-        print(f"🗑️ [用户绑定API] 用户 '{user}' 的绑定已删除")
-        return {
-            "code": 200,
-            "message": "删除成功"
-        }
-    else:
-        return {
-            "code": 404,
-            "message": "未找到绑定记录"
-        }
+async def delete_user_binding(request: Request, user: str = Query(..., description="用户标识")):
+    if not verify_access_session(request):
+        raise HTTPException(status_code=403, detail="需要访问令牌")
+
+    if delete_user_binding_record(user):
+        return {"code": 200, "message": "删除成功"}
+    return {"code": 404, "message": "未找到绑定记录"}
 
 
-# ==================== B站相关接口 ====================
-
+# ==================== B站账号管理端点（全部强制管理员鉴权） ====================
 @router.get("/bili/login/qr")
-async def bili_get_qr():
-    """
-    获取B站登录二维码
-    
-    返回:
-        {
-            "code": 200,
-            "qr_url": "二维码URL",
-            "qr_key": "轮询用的key"
-        }
-    """
+async def bili_get_qr(_token: str = Depends(require_admin)):
     try:
-        if bili_login_handler is None:
-            raise HTTPException(status_code=500, detail="B站登录处理器未初始化")
-        
-        qr_url, qr_key = bili_login_handler.getQRCode()
-        
-        # 生成base64二维码图片（可选）
-        try:
-            import qrcode
-            from io import BytesIO
-            qr = qrcode.QRCode(border=1)
-            qr.add_data(qr_url)
-            qr.make()
-            img = qr.make_image(fill_color="black", back_color="white")
-            
-            buffer = BytesIO()
-            img.save(buffer, format='PNG')
-            img_base64 = base64.b64encode(buffer.getvalue()).decode()
-            
-            return {
-                "code": 200,
-                "qr_url": qr_url,
-                "qr_key": qr_key,
-                "qr_img": f"data:image/png;base64,{img_base64}"
-            }
-        except ImportError:
-            # 如果没有qrcode库，只返回URL
-            return {
-                "code": 200,
-                "qr_url": qr_url,
-                "qr_key": qr_key
-            }
+        handler = _ensure_bili_login_handler()
+        qr_url, qr_key = await asyncio.to_thread(handler.getQRCode)
+
+        def _render_qr() -> Optional[str]:
+            try:
+                import qrcode
+
+                qr = qrcode.QRCode(border=1)
+                qr.add_data(qr_url)
+                qr.make()
+                img = qr.make_image(fill_color="black", back_color="white")
+                buffer = BytesIO()
+                img.save(buffer, format="PNG")
+                return base64.b64encode(buffer.getvalue()).decode()
+            except ImportError:
+                return None
+
+        img_base64 = await asyncio.to_thread(_render_qr)
+        resp: Dict[str, Any] = {"code": 200, "qr_url": qr_url, "qr_key": qr_key}
+        if img_base64:
+            resp["qr_img"] = f"data:image/png;base64,{img_base64}"
+        return resp
     except Exception as e:
-        print(f"❌ 获取B站登录二维码失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/bili/login/poll")
-async def bili_poll_login(qr_key: str = Query(..., description="二维码key")):
-    """
-    轮询B站登录状态
-    
-    参数:
-        qr_key: 二维码的key
-        
-    返回:
-        {
-            "code": 86101/86090/86038/0,
-            "message": "状态描述"
-        }
-    """
+async def bili_poll_login(qr_key: str = Query(..., description="二维码key"), _token: str = Depends(require_admin)):
     try:
-        if bili_login_handler is None:
-            raise HTTPException(status_code=500, detail="B站登录处理器未初始化")
-        
-        result = bili_login_handler.pollQRStatus(qr_key)
-        
-        # 如果登录成功，保存cookies
-        if result['code'] == 0 and 'cookies' in result:
-            BiliCookieManager.save_cookie(result['cookies'])
-            # 不返回cookies给前端，保护隐私
-            del result['cookies']
+        handler = _ensure_bili_login_handler()
+        result = await asyncio.to_thread(handler.pollQRStatus, qr_key)
+        if result.get("code") == 0 and "cookies" in result:
+            await asyncio.to_thread(BiliCookieManager.save_cookie, result["cookies"])
+            del result["cookies"]
             print("✅ B站登录成功，Cookie已保存")
-        
         return result
     except Exception as e:
-        print(f"❌ 轮询B站登录状态失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/bili/login/info")
-async def bili_get_login_info():
-    """
-    获取当前B站登录信息
-    
-    返回:
-        用户信息或未登录状态
-    """
+async def bili_get_login_info(_token: str = Depends(require_admin)):
     try:
-        cookie_dict = BiliCookieManager.load_cookie()
+        cookie_dict = await asyncio.to_thread(BiliCookieManager.load_cookie)
         if not cookie_dict:
-            return {
-                "code": 401,
-                "logged_in": False,
-                "message": "未登录"
-            }
-        
-        if bili_login_handler is None:
-            raise HTTPException(status_code=500, detail="B站登录处理器未初始化")
-        
-        # 将字典转换为 RequestsCookieJar
+            return {"code": 401, "logged_in": False, "message": "未登录"}
+
+        handler = _ensure_bili_login_handler()
         cookies = BiliCookieManager.dict_to_cookiejar(cookie_dict)
-        user_info = bili_login_handler.getLoginInfo(cookies)
-        
-        return {
-            "code": 200,
-            **user_info
-        }
+        user_info = await asyncio.to_thread(handler.getLoginInfo, cookies)
+        return {"code": 200, **user_info}
     except Exception as e:
-        print(f"❌ 获取B站登录信息失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.delete("/bili/login")
-async def bili_logout():
-    """
-    退出B站登录（清除本地Cookie）
-    
-    返回:
-        操作结果
-    """
+async def bili_logout(_token: str = Depends(require_admin)):
     try:
-        BiliCookieManager.clear_cookie()
-        return {
-            "code": 200,
-            "message": "已退出登录"
-        }
+        await asyncio.to_thread(BiliCookieManager.clear_cookie)
+        return {"code": 200, "message": "已退出登录"}
     except Exception as e:
-        print(f"❌ 退出B站登录失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))

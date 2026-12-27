@@ -192,13 +192,13 @@
                 
                 <!-- API Hash Display -->
                 <div id="apiHashDisplay" style="display: none; margin-bottom: 20px; padding: 15px; background: rgba(0, 112, 243, 0.05); border: 2px solid rgba(0, 112, 243, 0.3); border-radius: 8px;">
-                    <p style="font-weight: 600; margin-bottom: 8px; color: var(--text-primary);">🔑 API访问Hash（用于API调用）：</p>
+                    <p style="font-weight: 600; margin-bottom: 8px; color: var(--text-primary);">🔑 API 会话令牌（用于 API 调用）：</p>
                     <div style="display: flex; gap: 10px; align-items: center;">
                         <input type="text" id="apiHashValue" readonly class="input" style="flex: 1; font-family: monospace; font-size: 0.85rem;" value="">
-                        <button onclick="copyApiHash()" class="btn btn-primary" style="min-width: 80px;">📋 复制</button>
+                        <button onclick="copyApiHash(event)" class="btn btn-primary" style="min-width: 80px;">📋 复制</button>
                     </div>
                     <p style="margin-top: 10px; font-size: 0.85rem; color: var(--text-secondary);">
-                        💡 在API请求中添加参数 <code style="background: rgba(0,0,0,0.1); padding: 2px 6px; border-radius: 3px;">access_hash={your_hash}</code> 即可直接访问
+                        💡 在 API 请求中添加参数 <code style="background: rgba(0,0,0,0.1); padding: 2px 6px; border-radius: 3px;">access_token={your_token}</code> 即可直接访问
                     </p>
                 </div>
                 
@@ -373,7 +373,7 @@
         </div>
     </div>
 
-    <script src="/static/js/app.js?v=20260111002"></script>
+    <script src="/static/js/app.js?v=20261227001"></script>
 
     <!-- Floating Video Window -->
     <div id="floatingVideo" class="floating-video">
