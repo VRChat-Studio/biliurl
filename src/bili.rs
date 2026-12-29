@@ -146,6 +146,93 @@ pub fn extract_stream_expires_at(url_str: &str) -> f64 {
     fallback_exp
 }
 
+const DEFAULT_FAST_UPOS_MIRROR: &str = "upos-sz-mirrorali.bilivideo.com";
+
+fn is_slow_overseas_or_pcdn_bili_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    if h.ends_with(".mcdn.bilivideo.cn") || h.contains("akamaized.net") {
+        return true;
+    }
+    if h.ends_with(".bilivideo.com") {
+        let label = h.split('.').next().unwrap_or("");
+        // Overseas mirrors assigned to non-CN servers (e.g. upos-sz-mirrorcosov, mirroraliov, mirrorhwov)
+        if label.ends_with("ov") || label.contains("mirrorakam") {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_preferred_direct_upos_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h.starts_with("upos-")
+        && h.ends_with(".bilivideo.com")
+        && !is_slow_overseas_or_pcdn_bili_host(&h)
+}
+
+/// Optimize a Bilibili `durl[0]` stream URL when the backend runs on an overseas VPS:
+/// 1. Prefer an existing non-overseas `upos-*.bilivideo.com` URL from `[url, backup_url...]`.
+/// 2. Otherwise rewrite overseas (`*ov.bilivideo.com`), Akamai, or PCDN (`*.mcdn.bilivideo.cn`)
+///    hosts to a fast BGP UPOS mirror (`BILI_UPOS_MIRROR`, default `upos-sz-mirrorali.bilivideo.com`).
+///    Bilibili's `upsig` signs only the path + `uparams`, not the CDN hostname.
+fn select_optimal_durl_stream_url(durl_first: &Value) -> Option<String> {
+    let primary = durl_first
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+
+    let mut candidates: Vec<&str> = Vec::with_capacity(4);
+    candidates.push(primary);
+    if let Some(backups) = durl_first.get("backup_url").and_then(Value::as_array) {
+        for b in backups {
+            if let Some(s) = b.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                candidates.push(s);
+            }
+        }
+    }
+
+    let mirror_override = std::env::var("BILI_UPOS_MIRROR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if matches!(
+        mirror_override.as_deref().map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("off" | "none" | "disable")
+    ) {
+        return Some(primary.to_string());
+    }
+
+    // 1. If Bilibili already gave a fast non-overseas UPOS URL in primary or backup_url, use it
+    for &cand in &candidates {
+        if let Ok(parsed) = Url::parse(cand) {
+            if let Some(host) = parsed.host_str() {
+                if is_preferred_direct_upos_host(host) {
+                    return Some(cand.to_string());
+                }
+            }
+        }
+    }
+
+    // 2. Rewrite slow overseas/PCDN Bilibili CDN hosts to fast BGP UPOS mirror
+    let target_host = mirror_override
+        .as_deref()
+        .unwrap_or(DEFAULT_FAST_UPOS_MIRROR);
+    if let Ok(mut parsed) = Url::parse(primary) {
+        if let Some(host) = parsed.host_str() {
+            if is_slow_overseas_or_pcdn_bili_host(host) && parsed.path().contains("/upgcxcode/") {
+                let old_host = host.to_string();
+                if parsed.set_host(Some(target_host)).is_ok() {
+                    info!("Rewrote slow Bilibili CDN host {old_host} -> {target_host}");
+                    return Some(parsed.to_string());
+                }
+            }
+        }
+    }
+
+    Some(primary.to_string())
+}
+
 #[derive(Debug)]
 pub enum BiliError {
     InvalidFormat(String),
@@ -902,19 +989,18 @@ impl BiliClient {
                     .get("durl")
                     .and_then(Value::as_array)
                     .and_then(|arr| arr.first())
-                    .and_then(|item| item.get("url"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
+                    .and_then(select_optimal_durl_stream_url)
                 {
                     let quality = video_data
                         .get("quality")
                         .and_then(Value::as_i64)
                         .unwrap_or(effective_qn as i64);
+                    let expires_at = extract_stream_expires_at(&u);
                     return Ok(BiliResolvedStream {
-                        url: u.to_string(),
+                        url: u,
                         quality,
                         needs_proxy: false,
-                        expires_at: extract_stream_expires_at(u),
+                        expires_at,
                     });
                 }
                 if video_data.get("dash").is_some() {
@@ -946,19 +1032,18 @@ impl BiliClient {
                     .get("durl")
                     .and_then(Value::as_array)
                     .and_then(|arr| arr.first())
-                    .and_then(|item| item.get("url"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
+                    .and_then(select_optimal_durl_stream_url)
                 {
                     let quality = video_data
                         .get("quality")
                         .and_then(Value::as_i64)
                         .unwrap_or(effective_qn as i64);
+                    let expires_at = extract_stream_expires_at(&u);
                     return Ok(BiliResolvedStream {
-                        url: u.to_string(),
+                        url: u,
                         quality,
                         needs_proxy: true,
-                        expires_at: extract_stream_expires_at(u),
+                        expires_at,
                     });
                 }
                 if video_data.get("dash").is_some() {
@@ -1040,13 +1125,9 @@ impl BiliClient {
                 .and_then(Value::as_array)
                 .and_then(|arr| arr.first())
             {
-                if let Some(u) = durl_first
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(u) = select_optimal_durl_stream_url(durl_first) {
+                    result["expires_at"] = json!(extract_stream_expires_at(&u));
                     result["url"] = json!(u);
-                    result["expires_at"] = json!(extract_stream_expires_at(u));
                     result["backup_urls"] = durl_first
                         .get("backup_url")
                         .cloned()
@@ -1472,5 +1553,45 @@ impl BiliClient {
     pub async fn detect_bvid(&self, raw_input: Option<&str>) -> (bool, Option<String>) {
         let (is_bili, target) = self.detect_bili_target(raw_input).await;
         (is_bili, target.and_then(|t| t.bvid))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_select_optimal_durl_rewrites_overseas_mirror_and_prefers_direct_backup() {
+        let ov_only = json!({
+            "url": "https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/51/21/25757352151/25757352151_qe1-1-192.mp4?e=abc&os=cosovbv",
+            "backup_url": [
+                "https://upos-hz-mirrorakam.akamaized.net/upgcxcode/51/21/25757352151/25757352151_qe1-1-192.mp4?e=abc"
+            ]
+        });
+        let got = select_optimal_durl_stream_url(&ov_only).unwrap();
+        assert!(
+            got.starts_with("https://upos-sz-mirrorali.bilivideo.com/upgcxcode/51/21/25757352151/"),
+            "got: {got}"
+        );
+
+        let with_direct_backup = json!({
+            "url": "https://xy123x45x67x89xy.mcdn.bilivideo.cn/upgcxcode/1/2/3.mp4?e=abc",
+            "backup_url": [
+                "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/3.mp4?e=abc"
+            ]
+        });
+        let got2 = select_optimal_durl_stream_url(&with_direct_backup).unwrap();
+        assert_eq!(
+            got2,
+            "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/3.mp4?e=abc"
+        );
+
+        let mock_local = json!({
+            "url": "http://127.0.0.1:9999/mock/video.mp4"
+        });
+        assert_eq!(
+            select_optimal_durl_stream_url(&mock_local).unwrap(),
+            "http://127.0.0.1:9999/mock/video.mp4"
+        );
     }
 }
