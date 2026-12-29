@@ -146,7 +146,7 @@ pub fn extract_stream_expires_at(url_str: &str) -> f64 {
     fallback_exp
 }
 
-const DEFAULT_FAST_UPOS_MIRROR: &str = "upos-sz-mirrorali.bilivideo.com";
+const DEFAULT_FAST_UPOS_MIRROR: &str = "upos-sz-estgcos.bilivideo.com";
 
 fn is_slow_overseas_or_pcdn_bili_host(host: &str) -> bool {
     let h = host.to_ascii_lowercase();
@@ -1570,7 +1570,7 @@ mod tests {
         });
         let got = select_optimal_durl_stream_url(&ov_only).unwrap();
         assert!(
-            got.starts_with("https://upos-sz-mirrorali.bilivideo.com/upgcxcode/51/21/25757352151/"),
+            got.starts_with("https://upos-sz-estgcos.bilivideo.com/upgcxcode/51/21/25757352151/"),
             "got: {got}"
         );
 
