@@ -328,7 +328,7 @@ impl VideoGenerator {
         srt_lines.join("\n")
     }
 
-    fn ffmpeg_path() -> &'static str {
+    pub(crate) fn ffmpeg_path() -> &'static str {
         if cfg!(target_os = "linux") && Path::new("/usr/bin/ffmpeg").exists() {
             "/usr/bin/ffmpeg"
         } else {
@@ -943,11 +943,110 @@ pub async fn serve_file_with_range(
     (StatusCode::OK, headers, Body::from_stream(stream)).into_response()
 }
 
+/// Serve a local audio file inline with full HTTP Range (`206 Partial Content`) and `HEAD` support.
+pub async fn serve_inline_audio_with_range(
+    path: &Path,
+    filename: &str,
+    content_type: &str,
+    range_header: Option<&str>,
+    head_only: bool,
+) -> Response {
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(f) => f,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+
+    let meta = match file.metadata().await {
+        Ok(m) => m,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let file_size = meta.len();
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(content_type)
+            .unwrap_or_else(|_| HeaderValue::from_static("audio/mp4")),
+    );
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    if let Ok(etag) = HeaderValue::from_str(&format!("\"{file_size}-{mtime_secs}\"")) {
+        headers.insert(header::ETAG, etag);
+    }
+
+    let fallback_name: String = filename
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    if let Ok(cd) = HeaderValue::from_str(&format!("inline; filename=\"{fallback_name}\"")) {
+        headers.insert(header::CONTENT_DISPOSITION, cd);
+    }
+
+    // Per RFC 9110 §14.2, HEAD ignores Range and returns 200 with full Content-Length
+    if head_only {
+        headers.insert(
+            header::CONTENT_LENGTH,
+            HeaderValue::from_str(&file_size.to_string()).unwrap(),
+        );
+        return (StatusCode::OK, headers, Body::empty()).into_response();
+    }
+
+    if let Some(range_str) = range_header {
+        if let Some((start, end)) = parse_byte_range(range_str, file_size) {
+            let chunk_len = end - start + 1;
+            headers.insert(
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(&chunk_len.to_string()).unwrap(),
+            );
+            headers.insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes {start}-{end}/{file_size}")).unwrap(),
+            );
+            if file.seek(SeekFrom::Start(start)).await.is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            let limited = file.take(chunk_len);
+            let stream = ReaderStream::new(limited);
+            return (StatusCode::PARTIAL_CONTENT, headers, Body::from_stream(stream)).into_response();
+        } else {
+            headers.insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes */{file_size}")).unwrap(),
+            );
+            return (StatusCode::RANGE_NOT_SATISFIABLE, headers).into_response();
+        }
+    }
+
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&file_size.to_string()).unwrap(),
+    );
+    let stream = ReaderStream::new(file);
+    (StatusCode::OK, headers, Body::from_stream(stream)).into_response()
+}
+
 fn parse_byte_range(range_header: &str, file_size: u64) -> Option<(u64, u64)> {
     if file_size == 0 {
         return None;
     }
-    let range_spec = range_header.trim().strip_prefix("bytes=")?;
+    let trimmed = range_header.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes=") {
+        return None;
+    }
+    let range_spec = &trimmed[6..];
     let first_range = range_spec.split(',').next()?.trim();
     let (start_s, end_s) = first_range.split_once('-')?;
 

@@ -8,6 +8,7 @@ pub mod ncm;
 pub mod routes;
 pub mod state;
 pub mod video;
+pub mod vrc_room;
 
 use std::sync::Arc;
 

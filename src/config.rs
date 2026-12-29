@@ -54,7 +54,10 @@ pub struct AppConfig {
     pub legacy_access_password_salt: String,
     pub session_ttl_seconds: u64,
     pub video_cache_max_size_mb: u64,
+    pub audio_cache_max_size_mb: u64,
     pub video_max_workers: usize,
+    pub audio_remux_max_workers: usize,
+    pub enable_video_synthesis: bool,
 }
 
 impl AppConfig {
@@ -126,15 +129,40 @@ impl AppConfig {
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(2048);
 
+        let audio_cache_max_size_mb = env::var("AUDIO_CACHE_MAX_SIZE_MB")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(2048);
+
         let default_workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(2)
-            .clamp(2, 4);
+            .clamp(1, 2);
         let video_max_workers = env::var("VIDEO_MAX_WORKERS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(default_workers)
             .max(1);
+
+        let audio_remux_max_workers = env::var("AUDIO_REMUX_MAX_WORKERS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(2)
+            .max(1);
+
+        let enable_video_synthesis = !matches!(
+            env::var("ENABLE_VIDEO_SYNTHESIS")
+                .unwrap_or_else(|_| "true".to_string())
+                .trim()
+                .to_lowercase()
+                .as_str(),
+            "0" | "false" | "no" | "off"
+        );
+
+        let lyrics_retry_backoff_ms = env::var("LYRICS_RETRY_BACKOFF_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(800);
 
         Self {
             host,
@@ -144,7 +172,7 @@ impl AppConfig {
             ncm_cookie_secure,
             ncm_api_base_url,
             lyrics_primary_url,
-            lyrics_retry_backoff_ms: 2000,
+            lyrics_retry_backoff_ms,
             bili_api_base_url,
             bili_passport_base_url,
             b23_test_origin: None,
@@ -153,7 +181,10 @@ impl AppConfig {
             legacy_access_password_salt: LEGACY_ACCESS_PASSWORD_SALT.to_string(),
             session_ttl_seconds,
             video_cache_max_size_mb,
+            audio_cache_max_size_mb,
             video_max_workers,
+            audio_remux_max_workers,
+            enable_video_synthesis,
         }
     }
 
@@ -179,5 +210,9 @@ impl AppConfig {
 
     pub fn video_cache_dir(&self) -> PathBuf {
         self.data_dir.join("video_cache")
+    }
+
+    pub fn audio_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("audio_cache")
     }
 }

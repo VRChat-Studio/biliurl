@@ -13,7 +13,7 @@ use crate::db::{DatabaseManager, DEFAULT_LYRICS_TTL};
 pub fn process_lyrics_matching(yrc_text: &str, tlyric_text: &str) -> Vec<Value> {
     static RE_LRC: OnceLock<Regex> = OnceLock::new();
     static RE_YRC: OnceLock<Regex> = OnceLock::new();
-    let re_lrc = RE_LRC.get_or_init(|| Regex::new(r"\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)").unwrap());
+    let re_lrc = RE_LRC.get_or_init(|| Regex::new(r"\[(\d{2}):(\d{2})[.:](\d{2,3})\](.*)").unwrap());
     let re_yrc = RE_YRC.get_or_init(|| Regex::new(r"^\[(\d+),(\d+)\]").unwrap());
 
     // 1. Parse translation LRC into sorted map: time_ms -> text
@@ -301,8 +301,8 @@ pub async fn fetch_lyrics_for_vrc(
         ncm_api_base_url,
         retry_backoff_ms,
         song_id,
-        2,
-        8,
+        1,
+        4,
     )
     .await;
 
@@ -334,7 +334,8 @@ pub async fn fetch_lyrics_for_vrc(
     };
 
     let raw_lrc = extract_field("lrc");
-    let final_lrc = if raw_lrc.trim().is_empty() {
+    let raw_yrc = extract_field("yrc");
+    let final_lrc = if raw_lrc.trim().is_empty() && raw_yrc.trim().is_empty() {
         "暂无歌词".to_string()
     } else {
         raw_lrc
@@ -344,7 +345,7 @@ pub async fn fetch_lyrics_for_vrc(
         ok: true,
         lrc: final_lrc,
         trans: extract_field("tlyric"),
-        yrc: extract_field("yrc"),
+        yrc: raw_yrc,
         ytlrc: extract_field("ytlrc"),
         roma: extract_field("romalrc"),
         error: None,

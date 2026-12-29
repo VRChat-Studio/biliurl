@@ -220,23 +220,36 @@ impl NcmClient {
     pub async fn init_session(&self, cookies: &CookieStore) -> Option<String> {
         let existing = cookies.load_cookie(true);
         if let Some(ref cookie) = existing {
-            if let Some(account_data) = self.get_user_account(cookie).await {
-                if account_data.get("code").and_then(Value::as_i64) == Some(200) {
-                    let nickname = account_data
-                        .get("profile")
-                        .and_then(|p| p.get("nickname"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("未知");
-                    let uid = account_data
+            match self.check_user_account(cookie).await {
+                Ok(account_data) => {
+                    let code = account_data.get("code").and_then(Value::as_i64);
+                    let has_account = account_data
                         .get("account")
-                        .and_then(|a| a.get("id"))
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "未知".to_string());
-                    info!("Current NCM identity: {nickname} (UID: {uid})");
+                        .is_some_and(|a| a.is_object() && !a.as_object().unwrap().is_empty());
+                    if code == Some(200) && has_account {
+                        let nickname = account_data
+                            .get("profile")
+                            .and_then(|p| p.get("nickname"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("未知");
+                        let uid = account_data
+                            .get("account")
+                            .and_then(|a| a.get("id"))
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "未知".to_string());
+                        info!("Current NCM identity: {nickname} (UID: {uid})");
+                        return Some(cookie.clone());
+                    }
+                    warn!(
+                        "Existing NCM cookie is expired or has no active account (code={code:?}); attempting guest login"
+                    );
+                }
+                Err(e) => {
+                    // Never overwrite a saved VIP cookie.json on transient startup/network errors!
+                    warn!("NCM account verification failed transiently ({e}); preserving existing cookie");
                     return Some(cookie.clone());
                 }
             }
-            warn!("Existing NCM cookie appears invalid; attempting guest login");
         }
 
         match self.guest_login(cookies).await {
@@ -449,9 +462,9 @@ impl NcmClient {
         }
     }
 
-    pub async fn get_user_account(&self, cookie: &str) -> Option<Value> {
+    pub async fn check_user_account(&self, cookie: &str) -> Result<Value, String> {
         if cookie.is_empty() {
-            return None;
+            return Err("empty cookie".to_string());
         }
         let url = format!("{}user/account", self.api_base_url);
         let ts = now_millis().to_string();
@@ -464,11 +477,25 @@ impl NcmClient {
             .timeout(Duration::from_secs(15))
             .send()
             .await
-            .ok()?;
+            .map_err(|e| format!("request error: {e}"))?;
         if !resp.status().is_success() {
-            return None;
+            return Err(format!("HTTP {}", resp.status()));
         }
-        resp.json::<Value>().await.ok()
+        resp.json::<Value>()
+            .await
+            .map_err(|e| format!("json error: {e}"))
+    }
+
+    pub async fn get_user_account(&self, cookie: &str) -> Option<Value> {
+        let data = self.check_user_account(cookie).await.ok()?;
+        let has_account = data
+            .get("account")
+            .is_some_and(|a| a.is_object() && !a.as_object().unwrap().is_empty());
+        if data.get("code").and_then(Value::as_i64) == Some(200) && has_account {
+            Some(data)
+        } else {
+            None
+        }
     }
 
     fn sanitize_audio_url(raw: &str) -> Option<String> {
@@ -480,11 +507,47 @@ impl NcmClient {
         }
     }
 
-    fn is_free_trial(song_info: &Value) -> bool {
-        matches!(
-            song_info.get("freeTrialInfo"),
-            Some(Value::Object(map)) if !map.is_empty()
-        )
+    /// Detect NetEase VIP/paid-album 30s/36s/45s free-trial clips via `freeTrialInfo`,
+    /// `/jd-musicrep-ts/` trial CDN path, `freeTrialPrivilege.cannotListenReason`, or unpaid
+    /// paid-album short-duration previews without falsely flagging legitimate short VIP songs.
+    fn is_free_trial(song_info: &Value, raw_url: Option<&str>) -> bool {
+        match song_info.get("freeTrialInfo") {
+            Some(Value::Object(map)) if !map.is_empty() => return true,
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("null") {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+
+        if let Some(u) = raw_url {
+            if u.contains("/jd-musicrep-ts/") {
+                return true;
+            }
+        }
+
+        let fee = song_info.get("fee").and_then(Value::as_i64).unwrap_or(0);
+        let payed = song_info.get("payed").and_then(Value::as_i64).unwrap_or(0);
+        let duration_ms = song_info.get("time").and_then(Value::as_i64).unwrap_or(0);
+
+        if payed == 0
+            && song_info
+                .get("freeTrialPrivilege")
+                .and_then(|p| p.get("cannotListenReason"))
+                .and_then(Value::as_i64)
+                .is_some_and(|reason| reason != 0)
+        {
+            return true;
+        }
+
+        // Paid digital album preview (fee == 4, unpaid, <= 45s)
+        if fee == 4 && payed == 0 && duration_ms > 0 && duration_ms <= 45_000 {
+            return true;
+        }
+
+        false
     }
 
     async fn fetch_song_url_v1(
@@ -538,11 +601,17 @@ impl NcmClient {
         match data.get("data") {
             Some(Value::String(s)) => {
                 let cleaned = Self::sanitize_audio_url(s)?;
+                if cleaned.contains("/jd-musicrep-ts/") {
+                    return None;
+                }
                 Some((cleaned, "grey_unlocked".to_string()))
             }
             Some(Value::Object(map)) => {
                 let u = map.get("url").and_then(Value::as_str)?;
                 let cleaned = Self::sanitize_audio_url(u)?;
+                if cleaned.contains("/jd-musicrep-ts/") {
+                    return None;
+                }
                 let lvl = map
                     .get("type")
                     .and_then(Value::as_str)
@@ -561,7 +630,7 @@ impl NcmClient {
         }
     }
 
-    /// Fetch download URL with dirty-read ID check, VIP 30s trial detection, grey placeholder detection,
+    /// Fetch download URL with dirty-read ID check, VIP 30s/36s trial detection, grey placeholder detection,
     /// `song/url/v1?unblock=true` retry, and `song/url/match` fallback.
     pub async fn get_download_url(
         &self,
@@ -607,8 +676,8 @@ impl NcmClient {
                 if u.contains("1325645003.mp3") {
                     warn!("Detected grey placeholder URL (1325645003.mp3) for song {song_id}");
                     download_url = None;
-                } else if Self::is_free_trial(&first) {
-                    warn!("Detected VIP 30s free-trial URL for song {song_id}; triggering unblock");
+                } else if Self::is_free_trial(&first, Some(u)) {
+                    warn!("Detected VIP free-trial URL for song {song_id}; triggering unblock");
                     fallback_trial_url = Self::sanitize_audio_url(u);
                     fallback_trial_info = Some(first.clone());
                     download_url = None;
@@ -618,7 +687,7 @@ impl NcmClient {
             }
         }
 
-        if download_url.is_none() && !unblock {
+        if download_url.is_none() && (!unblock || cookie.is_some()) {
             if let Ok(rd) = self.fetch_song_url_v1(song_id, level, true, None).await {
                 data = rd;
                 if let Some(first_retry) = data
@@ -628,13 +697,15 @@ impl NcmClient {
                     .cloned()
                 {
                     song_info = first_retry.clone();
+                    let retry_url = first_retry
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
                     if Self::json_id_matches(first_retry.get("id"), song_id)
-                        && !Self::is_free_trial(&first_retry)
+                        && !Self::is_free_trial(&first_retry, retry_url)
                     {
-                        download_url = first_retry
-                            .get("url")
-                            .and_then(Value::as_str)
-                            .and_then(Self::sanitize_audio_url);
+                        download_url = retry_url.and_then(Self::sanitize_audio_url);
                     }
                 }
             }
@@ -664,7 +735,7 @@ impl NcmClient {
         }
 
         if let Some(trial_url) = fallback_trial_url {
-            warn!("All unblock sources failed for VIP song {song_id}; falling back to 30s preview");
+            warn!("All unblock sources failed for VIP song {song_id}; falling back to trial preview");
             let info = fallback_trial_info.unwrap_or(song_info);
             let lvl = info
                 .get("level")
@@ -866,15 +937,62 @@ impl NcmClient {
     }
 
     pub async fn get_mv_url(&self, mv_id: i64) -> Result<Value, String> {
-        let url = format!("{}mv/url", self.api_base_url);
-        let resp = self
-            .http
-            .get(&url)
-            .query(&[("id", mv_id.to_string())])
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        resp.json::<Value>().await.map_err(|e| e.to_string())
+        self.get_mv_url_with_cookie(mv_id, None).await
+    }
+
+    pub async fn get_mv_url_with_cookie(
+        &self,
+        mv_id: i64,
+        cookie: Option<&str>,
+    ) -> Result<Value, String> {
+        async fn fetch_once(
+            client: &NcmClient,
+            mv_id: i64,
+            resolution: Option<&str>,
+            cookie: Option<&str>,
+        ) -> Result<Value, String> {
+            let url = format!("{}mv/url", client.api_base_url);
+            let ts = now_millis().to_string();
+            let id_str = mv_id.to_string();
+            let mut query: Vec<(&str, &str)> = vec![("id", &id_str), ("timestamp", &ts)];
+            if let Some(r) = resolution {
+                query.push(("r", r));
+            }
+            let req = match cookie.filter(|s| !s.is_empty()) {
+                Some(c) => client
+                    .http
+                    .post(&url)
+                    .query(&query)
+                    .form(&[("cookie", ensure_os_pc(c))]),
+                None => client.http.get(&url).query(&query),
+            };
+            let resp = req
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            resp.json::<Value>().await.map_err(|e| e.to_string())
+        }
+
+        fn has_valid_mv_url(val: &Value) -> bool {
+            let outer_ok = val.get("code").and_then(Value::as_i64) == Some(200);
+            let inner = val.get("data");
+            let inner_code = inner.and_then(|d| d.get("code")).and_then(Value::as_i64);
+            let inner_ok = inner_code.is_none() || inner_code == Some(200);
+            let has_url = inner
+                .and_then(|d| d.get("url"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            outer_ok && inner_ok && has_url
+        }
+
+        if let Ok(hd_res) = fetch_once(self, mv_id, Some("1080"), cookie).await {
+            if has_valid_mv_url(&hd_res) {
+                return Ok(hd_res);
+            }
+        }
+
+        fetch_once(self, mv_id, None, cookie).await
     }
 }

@@ -3,18 +3,37 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NCM Video Service</title>
-    <link rel="stylesheet" href="/static/css/main.css?v=20260111002">
+    <title>VR 点歌台 · NCM &amp; Bilibili Station</title>
+    <link rel="stylesheet" href="/static/css/main.css?v=20261229005">
 </head>
 <body>
 
     <div class="header">
-        <h1>NCM Video Service</h1>
-        <p>网易云音乐服务</p>
+        <h1>VR 点歌台</h1>
+        <p>VRChat 同步网易云音乐 &amp; 哔哩哔哩点歌服务</p>
+    </div>
+
+    <!-- Top Floating Active-Room Mini-Bar (visible across all tabs when a room is active) -->
+    <div id="vrcMiniBar" class="vrc-mini-bar" style="display: none;">
+        <div class="vrc-mini-left">
+            <span id="vrcMiniDot" class="vrc-status-dot waiting"></span>
+            <span class="vrc-mini-code-pill">房间 <strong id="vrcMiniCode">----</strong></span>
+            <span id="vrcMiniStatus" class="vrc-mini-status">等待 VRChat 连接</span>
+            <span id="vrcMiniUser" class="vrc-mini-user" style="display: none;"></span>
+        </div>
+        <div class="vrc-mini-center">
+            <span id="vrcMiniSourceBadge" class="vrc-mini-source-badge"></span>
+            <span id="vrcMiniTrack" class="vrc-mini-track">队列为空</span>
+            <span id="vrcMiniCount" class="vrc-mini-count">0 首</span>
+        </div>
+        <div class="vrc-mini-actions">
+            <button type="button" class="vrc-mini-btn" onclick="vrcCopyRoomCode(event)" title="复制 4 位房间号">复制房间号</button>
+            <button type="button" id="vrcMiniJumpBtn" class="vrc-mini-btn vrc-mini-btn-primary" onclick="switchMode('room')">回到 VR 点歌</button>
+        </div>
     </div>
 
     <!-- Theme Toggle Button -->
-    <button class="theme-toggle" onclick="toggleTheme()" id="themeToggle">
+    <button type="button" class="theme-toggle" onclick="toggleTheme()" id="themeToggle" title="切换深色/浅色主题" aria-label="切换深色/浅色主题">
         <svg class="sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="5"/>
             <line x1="12" y1="1" x2="12" y2="3"/>
@@ -31,369 +50,517 @@
         </svg>
     </button>
 
-    <!-- User Binding Button -->
-    <button class="user-toggle" onclick="toggleUserPanel()" id="userToggle" title="用户绑定">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
-            <circle cx="12" cy="7" r="4"></circle>
-        </svg>
-    </button>
-
-    <!-- User Panel -->
-    <div class="user-panel" id="userPanel" style="display: none;">
-        <div class="user-panel-content">
-            <h3 style="margin: 0 0 15px 0; font-size: 1.1rem; color: var(--text-primary);">用户绑定</h3>
-            <p style="color: var(--text-secondary); font-size: 0.85rem; margin-bottom: 15px;">
-                绑定用户名后，系统会记住您最后播放的歌曲ID
-            </p>
-            <div class="input-group" style="flex-direction: column; gap: 10px;">
-                <input type="text" id="userInput" class="input" placeholder="输入用户名" maxlength="20" style="font-size: 0.9rem;">
-                <div style="display: flex; gap: 8px;">
-                    <button class="btn btn-primary" onclick="saveUser()" style="flex: 1; font-size: 0.9rem;">保存</button>
-                    <button class="btn btn-secondary" onclick="clearUser()" style="flex: 1; font-size: 0.9rem;">清除</button>
-                </div>
-            </div>
-            <div id="currentUserDisplay" style="display: none; margin-top: 12px; padding: 10px; background: rgba(0, 112, 243, 0.1); border-radius: 6px;">
-                <p style="margin: 0; font-size: 0.85rem; color: var(--text-primary);">
-                    当前用户: <strong id="currentUserName"></strong>
-                </p>
-            </div>
-            
-            <!-- User Quick URL Section -->
-            <div id="userQuickUrlSection" class="user-quick-url-section" style="display: none;">
-                <label style="font-size: 0.8rem; font-weight: 600;">🔗 User Quick URL</label>
-                <div class="api-url-group">
-                    <input type="text" id="userQuickUrl" readonly class="api-input" value="">
-                    <button onclick="copyUserQuickUrl()" class="btn-copy">复制</button>
-                </div>
-                <p style="margin-top: 6px; font-size: 0.75rem; color: var(--text-secondary);">
-                    💡 使用此链接可直接播放您绑定的歌曲
-                </p>
-                
-                <!-- Current Binding Display -->
-                <div id="currentBindingDisplay" class="current-binding-display" style="display: none;">
-                    <p style="margin: 0; font-size: 0.8rem; color: var(--text-primary);">
-                        ✅ 已绑定: <strong id="currentBindingSong" style="color: #10b981;"></strong>
-                    </p>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Floating Tabs moved outside Header for logical separation -->
-    <div class="tabs" data-active="search">
-        <button id="btnSearch" class="tab-btn active" onclick="switchMode('search')">关键词搜索</button>
-        <button id="btnDirect" class="tab-btn" onclick="switchMode('direct')">歌曲ID播放</button>
-        <button id="btnPlaylist" class="tab-btn" onclick="switchMode('playlist')">歌单播放</button>
-        <button id="btnLogin" class="tab-btn" onclick="switchMode('login')">登录管理</button>
+    <!-- Floating Bottom Pill Navigation (2 Clean Tabs) -->
+    <div class="tabs" data-active="room">
+        <button type="button" id="btnRoom" class="tab-btn active" data-mode="room" onclick="switchMode('room')">
+            <span class="tab-label-wrap">
+                VR 点歌<span id="tabRoomDot" class="tab-room-dot" style="display: none;"></span>
+            </span>
+        </button>
+        <button type="button" id="btnLogin" class="tab-btn" data-mode="login" onclick="switchMode('login')">
+            <span class="tab-label-wrap">
+                <span id="tabLoginLockIcon" class="tab-lock-icon" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                    </svg>
+                </span>
+                登录管理
+            </span>
+        </button>
     </div>
 
     <div class="container">
-        <!-- Login Card -->
+
+        <!-- ============ Tab 1: VR 点歌 (All-in-One VR Music Station) ============ -->
+        <div id="roomCard" class="vrc-room-wrapper">
+
+            <!-- Section A1: Room Setup View (when no room is active) -->
+            <div id="vrcSetupView" class="card vrc-setup-card">
+                <div class="vrc-setup-header">
+                    <div class="vrc-setup-icon">
+                        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="2" y="7" width="20" height="10" rx="3"></rect>
+                            <path d="M9 17l1.5-2.5a1.8 1.8 0 0 1 3 0L15 17"></path>
+                            <circle cx="8" cy="12" r="1.5"></circle>
+                            <circle cx="16" cy="12" r="1.5"></circle>
+                        </svg>
+                    </div>
+                    <div>
+                        <h2 class="vrc-setup-title">VRChat 同步点歌房间</h2>
+                        <p class="vrc-setup-subtitle">申请 4 位房间号并在 VRChat 内输入即可同步队列，下方搜歌点歌或歌单导入均可自动建房</p>
+                    </div>
+                </div>
+
+                <div class="vrc-setup-form">
+                    <div class="vrc-form-row">
+                        <div class="vrc-field">
+                            <label for="ncmUsername" class="vrc-label">绑定用户名（可选）</label>
+                            <input
+                                type="text"
+                                id="ncmUsername"
+                                class="input vrc-input-plain"
+                                placeholder="例如: alice（留空创建匿名房间）"
+                                maxlength="32"
+                                onkeypress="if(event.key==='Enter') vrcCreateRoom(false)"
+                            >
+                            <p class="vrc-field-hint">绑定用户名可跨会话持久化保存歌单队列；留空则创建匿名临时房间</p>
+                        </div>
+
+                        <div class="vrc-field vrc-field-quality">
+                            <label for="vrcAudioLevel" class="vrc-label">音质设置</label>
+                            <div class="select-wrapper vrc-select-tall">
+                                <select id="vrcAudioLevel">
+                                    <option value="standard">标准音质 (standard)</option>
+                                    <option value="higher">较高音质 (higher)</option>
+                                    <option value="exhigh">极高音质 (exhigh)</option>
+                                    <option value="lossless">无损音质 (lossless)</option>
+                                    <option value="hires">Hi-Res 音质 (hires)</option>
+                                </select>
+                            </div>
+                            <p class="vrc-field-hint">VRChat 内播放流将优先采用此音质</p>
+                        </div>
+                    </div>
+
+                    <div class="vrc-setup-cta-row">
+                        <button type="button" id="vrcCreateBtn" class="btn btn-primary vrc-cta-btn" onclick="vrcCreateRoom(false)">
+                            申请 4 位房间号
+                        </button>
+                    </div>
+                </div>
+
+                <div class="vrc-join-divider">
+                    <span>或加入已有房间号</span>
+                </div>
+
+                <div class="vrc-join-row">
+                    <input
+                        type="text"
+                        id="vrcJoinRoomInput"
+                        class="input vrc-input-plain vrc-join-input"
+                        placeholder="输入 4 位房间号，例如 4829"
+                        maxlength="6"
+                        inputmode="numeric"
+                        onkeypress="if(event.key==='Enter') vrcConnectExistingRoom()"
+                    >
+                    <button type="button" class="btn btn-secondary vrc-join-btn" onclick="vrcConnectExistingRoom()">
+                        加入房间
+                    </button>
+                </div>
+
+                <div id="vrcPoolStatusSetup" class="vrc-pool-bar">
+                    正在获取服务器池状态...
+                </div>
+            </div>
+
+            <!-- Section A2: Active Room Hero Card (when a room is active) -->
+            <div id="vrcActiveRoomCard" class="card vrc-active-card" style="display: none;">
+                <div class="vrc-active-top">
+                    <div class="vrc-code-block">
+                        <div class="vrc-code-caption">VRCHAT 4 位房间号</div>
+                        <div id="vrcHeroCode" class="vrc-hero-code">0 0 0 0</div>
+                        <div class="vrc-status-row">
+                            <span id="vrcHeroDot" class="vrc-status-dot waiting"></span>
+                            <span id="vrcHeroStatus" class="vrc-hero-status">等待 VRChat 连接</span>
+                            <span id="vrcHeroSubStatus" class="vrc-hero-substatus"></span>
+                        </div>
+                    </div>
+
+                    <div class="vrc-meta-and-actions">
+                        <div class="vrc-meta-chips">
+                            <span id="vrcChipUser" class="vrc-chip">匿名临时房间</span>
+                            <span id="vrcChipQuality" class="vrc-chip">标准音质</span>
+                            <span id="vrcChipSlots" class="vrc-chip">槽位 #--</span>
+                        </div>
+
+                        <div class="vrc-room-actions">
+                            <button type="button" class="btn btn-primary vrc-action-btn" onclick="vrcCopyRoomCode(event)">
+                                复制房间号
+                            </button>
+                            <button type="button" class="btn btn-vrc-ghost vrc-action-btn" onclick="vrcReopenRoom()">
+                                重新开放连接
+                            </button>
+                            <button type="button" class="btn btn-vrc-ghost vrc-action-btn" onclick="vrcCreateRoom(true)">
+                                换新房间号
+                            </button>
+                            <button type="button" class="btn btn-vrc-ghost vrc-action-btn" onclick="vrcToggleBindUserDrawer()">
+                                绑定/切换用户名
+                            </button>
+                            <button type="button" class="btn btn-vrc-danger vrc-action-btn" onclick="vrcCloseRoom()">
+                                关闭房间
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Inline Bind/Switch Username Drawer -->
+                <div id="vrcBindUserDrawer" class="vrc-bind-drawer" style="display: none;">
+                    <div class="vrc-bind-drawer-inner">
+                        <input
+                            type="text"
+                            id="vrcBindUserInput"
+                            class="input vrc-input-plain"
+                            placeholder="输入要绑定的用户名（可持久化歌单）"
+                            maxlength="32"
+                            onkeypress="if(event.key==='Enter') vrcSubmitBindUser()"
+                        >
+                        <button type="button" class="btn btn-primary vrc-action-btn" onclick="vrcSubmitBindUser()">确认绑定</button>
+                        <button type="button" class="btn btn-vrc-ghost vrc-action-btn" onclick="vrcToggleBindUserDrawer(false)">取消</button>
+                    </div>
+                </div>
+
+                <!-- Compact Pool Status Readout -->
+                <div id="vrcPoolStatus" class="vrc-pool-bar">
+                    活跃房间 -- / 256 槽 · 共享媒体池 --
+                </div>
+            </div>
+
+            <!-- Section B: Unified Search & Song ID / Playlist / Bilibili Quick Order -->
+            <div id="vrcSearchCard" class="card vrc-search-card">
+                <div class="vrc-section-head vrc-search-head-row">
+                    <div>
+                        <h3 class="vrc-section-title">搜索 &amp; 快速点歌</h3>
+                        <p id="vrcSearchDesc" class="vrc-section-desc">支持网易云搜歌 / 歌曲 ID / 歌单链接，或直接粘贴 B站 BV / av / b23.tv 链接一键加入 VR 房间</p>
+                    </div>
+                    <div class="source-pill-group" role="tablist" aria-label="点歌来源切换">
+                        <button type="button" id="sourcePillNcm" class="source-pill active" data-source="ncm" role="tab" aria-selected="true" onclick="selectSearchSource('ncm')">
+                            <span class="source-pill-dot source-pill-dot-ncm"></span>
+                            <span>网易云音乐</span>
+                        </button>
+                        <button type="button" id="sourcePillPlaylist" class="source-pill" data-source="playlist" role="tab" aria-selected="false" onclick="selectSearchSource('playlist')">
+                            <span class="source-pill-dot source-pill-dot-playlist"></span>
+                            <span>网易云歌单</span>
+                        </button>
+                        <button type="button" id="sourcePillBili" class="source-pill" data-source="bili" role="tab" aria-selected="false" onclick="selectSearchSource('bili')">
+                            <span class="source-pill-dot source-pill-dot-bili"></span>
+                            <span>哔哩哔哩 (B站)</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="vrc-search-row">
+                    <div class="input-wrapper">
+                        <span class="search-icon-placeholder">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                        </span>
+                        <input
+                            type="text"
+                            id="searchInput"
+                            class="input"
+                            placeholder="输入歌名 / 歌手关键词，或粘贴网易云单曲 / 歌单 / B站 BV / av / b23.tv 链接..."
+                            onkeypress="if(event.key==='Enter') searchSongs(1)"
+                        >
+                    </div>
+                    <div class="vrc-search-btns">
+                        <button type="button" id="btnSearchSongs" class="btn btn-primary vrc-search-btn" onclick="searchSongs(1)">
+                            搜索 / 解析
+                        </button>
+                        <button type="button" id="btnDirectAppend" class="btn btn-vrc-accent vrc-search-btn" onclick="vrcQuickQueryAdd('append')" title="直接解析关键词/链接/歌单并加入队列末尾">
+                            直接加入
+                        </button>
+                        <button type="button" id="btnDirectPlayNow" class="btn btn-vrc-play vrc-search-btn" onclick="vrcQuickQueryAdd('play_now')" title="直接解析关键词/链接/歌单并在 VR 房间立即播放">
+                            直接播放
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Inline Search Results -->
+                <div id="results" class="vrc-search-results" style="display: none;">
+                    <div class="results-header">
+                        <div class="results-header-left">
+                            <h4 id="resultsTitle">搜索结果</h4>
+                            <span class="results-count" id="resultCount">0 首</span>
+                        </div>
+                        <button type="button" class="vrc-link-btn" onclick="clearSearchResults()">清空结果</button>
+                    </div>
+
+                    <div id="songList" class="song-list">
+                        <!-- Search results injected here -->
+                    </div>
+
+                    <div class="pagination" id="pagination" style="display: none;">
+                        <button type="button" onclick="prevPage()" id="btnPrev" class="btn-page">上一页</button>
+                        <span id="pageInfo" class="page-info">第 1 页</span>
+                        <button type="button" onclick="nextPage()" id="btnNext" class="btn-page">下一页</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Section C: Live Synced Queue Card (visible when a room is active) -->
+            <div id="vrcQueueCard" class="card vrc-queue-card" style="display: none;">
+                <!-- Now Playing Card -->
+                <div class="vrc-now-playing" id="vrcNowPlaying">
+                    <div class="vrc-np-cover-wrap">
+                        <img id="vrcNpCover" class="vrc-np-cover" src="" alt="cover" referrerpolicy="no-referrer" style="display: none;">
+                        <div id="vrcNpPlaceholder" class="vrc-np-placeholder">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M9 18V5l12-2v13"></path>
+                                <circle cx="6" cy="18" r="3"></circle>
+                                <circle cx="18" cy="16" r="3"></circle>
+                            </svg>
+                        </div>
+                    </div>
+                    <div class="vrc-np-info">
+                        <div class="vrc-np-eyebrow">
+                            <span class="vrc-np-tag">正在播放</span>
+                            <span id="vrcNpSourceBadges" class="vrc-np-source-badges"></span>
+                            <span id="vrcNpVideoHint" class="vrc-np-video-hint" style="display: none;">B站视频 · 全屏播放</span>
+                            <span id="vrcNpPosition" class="vrc-np-pos">0 / 0</span>
+                            <span id="vrcNpDuration" class="vrc-np-duration"></span>
+                        </div>
+                        <div id="vrcNpTitle" class="vrc-np-title">队列暂无歌曲</div>
+                        <div id="vrcNpArtist" class="vrc-np-artist">可在上方搜歌、导入网易云歌单或粘贴 B站 BV 链接一键点歌</div>
+                    </div>
+                </div>
+
+                <!-- Playback Control Bar -->
+                <div class="vrc-controls-bar">
+                    <button type="button" class="vrc-ctrl-btn" onclick="vrcQueueControl('prev')" title="上一首">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+                        <span>上一首</span>
+                    </button>
+                    <button type="button" class="vrc-ctrl-btn" onclick="vrcQueueControl('next')" title="下一首">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                        <span>下一首</span>
+                    </button>
+                    <button type="button" id="vrcPlayModeBtn" class="vrc-ctrl-btn vrc-ctrl-mode" onclick="vrcCyclePlayMode()" title="切换循环模式">
+                        <span id="vrcPlayModeIcon" class="vrc-mode-icon">🔁</span>
+                        <span id="vrcPlayModeLabel">列表循环</span>
+                    </button>
+                    <button type="button" class="vrc-ctrl-btn" onclick="vrcQueueControl('shuffle')" title="随机洗牌">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
+                        <span>随机洗牌</span>
+                    </button>
+                    <button type="button" class="vrc-ctrl-btn vrc-ctrl-danger" onclick="vrcClearQueue()" title="清空队列">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+                        <span>清空队列</span>
+                    </button>
+                </div>
+
+                <!-- Queue List Header -->
+                <div class="vrc-queue-header">
+                    <div class="vrc-queue-title-group">
+                        <h3>同步歌单队列</h3>
+                        <span id="vrcQueueCountBadge" class="results-count">0 首</span>
+                        <span id="vrcQueueSyncRev" class="vrc-rev-badge">rev 0</span>
+                    </div>
+                    <div class="vrc-queue-shortcuts">
+                        <button type="button" class="vrc-link-btn" onclick="focusSearchWithSource('ncm')">+ 搜歌点歌</button>
+                        <button type="button" class="vrc-link-btn" onclick="focusSearchWithSource('playlist')">+ 歌单导入</button>
+                        <button type="button" class="vrc-link-btn" onclick="focusSearchWithSource('bili')">+ B站视频</button>
+                    </div>
+                </div>
+
+                <!-- Scrollable Queue List -->
+                <div id="vrcQueueList" class="vrc-queue-list">
+                    <div class="vrc-queue-empty">
+                        <p>队列还是空的</p>
+                        <p class="vrc-queue-empty-sub">在上方搜歌、切换「网易云歌单」整单导入，或粘贴 B站 BV 链接即可播放</p>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- ============ Tab 2: 登录管理 (Admin Password Protected ONLY) ============ -->
         <div id="loginCard" style="display: none;">
-            <!-- 双列布局容器 -->
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-bottom: 20px;">
-                <!-- 网易云登录区域 -->
-                <div style="padding: 20px; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 12px;">
-                    <h2 style="margin-bottom: 15px; font-size: 1.3rem; color: #ec4141;">🎵 网易云音乐</h2>
-                    
-                    <!-- Login Status -->
+
+            <!-- Admin Lock Panel (shown when !isAdminUnlocked) -->
+            <div id="adminLockPanel" class="card admin-lock-card">
+                <div class="admin-lock-badge">
+                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                    </svg>
+                </div>
+                <h2 class="admin-lock-title">管理员登录验证</h2>
+                <p class="admin-lock-hint">仅登录管理（网易云 Cookie / 账号配置 / 密码修改）需要管理密码，VR 点歌无需密码。</p>
+
+                <div class="admin-lock-form">
+                    <input
+                        type="password"
+                        id="adminPasswordInput"
+                        class="input vrc-input-plain"
+                        placeholder="请输入管理密码"
+                        autocomplete="current-password"
+                        onkeypress="if(event.key==='Enter') unlockAdminPanel()"
+                    >
+                    <button type="button" id="adminUnlockBtn" class="btn btn-primary vrc-cta-btn admin-unlock-btn" onclick="unlockAdminPanel()">
+                        解锁登录管理
+                    </button>
+                    <p id="adminUnlockError" class="admin-unlock-error" style="display: none;"></p>
+                </div>
+            </div>
+
+            <!-- Admin Content Panel (shown when isAdminUnlocked) -->
+            <div id="adminContentPanel" style="display: none;">
+                <!-- Admin Top Bar -->
+                <div class="card admin-topbar-card">
+                    <div class="admin-topbar-left">
+                        <span class="admin-unlocked-pill">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                                <path d="M7 11V7a5 5 0 0 1 9.9-1"></path>
+                            </svg>
+                            管理员已解锁
+                        </span>
+                        <span class="admin-topbar-desc">可配置服务端网易云音乐 / 哔哩哔哩账号、刷新 Cookie 及修改管理密码</span>
+                    </div>
+                    <button type="button" class="btn btn-vrc-danger vrc-action-btn" onclick="adminLogout()">
+                        退出管理
+                    </button>
+                </div>
+
+                <!-- NCM Account Login Card -->
+                <div class="card admin-ncm-card">
+                    <div class="admin-ncm-header">
+                        <h2 class="admin-ncm-title">网易云音乐账号管理</h2>
+                        <div class="admin-ncm-toolbar">
+                            <button type="button" class="btn btn-vrc-ghost vrc-action-btn" onclick="refreshCookie()">
+                                刷新 Cookie
+                            </button>
+                            <button type="button" id="logoutSection" class="btn btn-vrc-danger vrc-action-btn" onclick="logout()" style="display: none;">
+                                退出网易云登录
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- NCM Login Status -->
                     <div id="loginStatus" class="login-status">
                         <p id="loginStatusText">检查登录状态中...</p>
                     </div>
 
-            <!-- Login Method Selector -->
-            <div class="login-methods">
-                <button class="login-method-btn active" onclick="selectLoginMethod('qr', event)">扫码登录</button>
-                <button class="login-method-btn" onclick="selectLoginMethod('sms', event)">短信登录</button>
-                <button class="login-method-btn" onclick="selectLoginMethod('password', event)">密码登录</button>
-                <button class="login-method-btn" onclick="selectLoginMethod('cookie', event)">导入Cookie</button>
-            </div>
-
-            <!-- QR Code Login -->
-            <div id="qrLoginSection" class="login-section">
-                <div style="text-align: center;">
-                    <div id="qrCodeContainer" style="display: inline-block; padding: 20px; background: white; border-radius: 8px; margin: 20px 0;">
-                        <img id="qrCodeImage" src="" alt="二维码加载中..." style="width: 200px; height: 200px;">
-                    </div>
-                    <p id="qrTip" style="color: var(--text-secondary); margin-top: 10px;">请使用网易云音乐APP扫码登录</p>
-                    <button class="btn btn-primary" onclick="startQRLogin()" style="margin-top: 10px;">刷新二维码</button>
-                </div>
-            </div>
-
-            <!-- SMS Login -->
-            <div id="smsLoginSection" class="login-section" style="display: none;">
-                <div class="input-group" style="flex-direction: column; gap: 15px;">
-                    <input type="tel" id="smsPhone" class="input" placeholder="请输入手机号" maxlength="11">
-                    <div style="display: flex; gap: 10px;">
-                        <button class="btn btn-secondary" onclick="sendSMSCode()" id="smsSendBtn">发送验证码</button>
-                    </div>
-                    <input type="text" id="smsCaptcha" class="input" placeholder="请输入验证码" maxlength="6">
-                    <button class="btn btn-primary" onclick="verifySMSLogin()">登录</button>
-                </div>
-            </div>
-
-            <!-- Password Login -->
-            <div id="passwordLoginSection" class="login-section" style="display: none;">
-                <div class="input-group" style="flex-direction: column; gap: 15px;">
-                    <input type="tel" id="pwdPhone" class="input" placeholder="请输入手机号" maxlength="11">
-                    <input type="password" id="pwdPassword" class="input" placeholder="请输入密码">
-                    <button class="btn btn-primary" onclick="passwordLogin()">登录</button>
-                </div>
-            </div>
-
-            <!-- Cookie Import -->
-            <div id="cookieLoginSection" class="login-section" style="display: none;">
-                <div class="input-group" style="flex-direction: column; gap: 15px;">
-                    <textarea id="cookieInput" class="input" placeholder="请粘贴完整的Cookie字符串" style="min-height: 100px; resize: vertical; font-family: monospace; font-size: 12px;"></textarea>
-                    <button class="btn btn-primary" onclick="importCookie()">导入Cookie</button>
-                    <p style="color: var(--text-secondary); font-size: 0.85rem; margin-top: 10px;">
-                        💡 提示：从浏览器开发者工具中复制Cookie，格式如：MUSIC_U=...; __csrf=...
-                    </p>
-                </div>
-            </div>
-
-            <!-- Logout Button -->
-            <div id="logoutSection" style="display: none; margin-top: 20px;">
-                <button class="btn btn-secondary" onclick="logout()" style="width: 100%;">退出登录</button>
-            </div>
-                </div>
-
-                <!-- B站登录区域 -->
-                <div style="padding: 20px; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 12px;">
-                    <h2 style="margin-bottom: 15px; font-size: 1.3rem; color: #00a1d6;">📺 哔哩哔哩</h2>
-                    
-                    <!-- B站登录状态 -->
-                    <div id="biliLoginStatus" class="login-status">
-                        <p id="biliLoginStatusText">检查登录状态中...</p>
+                    <!-- Login Method Selector -->
+                    <div class="login-methods">
+                        <button type="button" class="login-method-btn active" data-method="qr" onclick="selectLoginMethod('qr', event)">扫码登录</button>
+                        <button type="button" class="login-method-btn" data-method="sms" onclick="selectLoginMethod('sms', event)">短信登录</button>
+                        <button type="button" class="login-method-btn" data-method="password" onclick="selectLoginMethod('password', event)">密码登录</button>
+                        <button type="button" class="login-method-btn" data-method="cookie" onclick="selectLoginMethod('cookie', event)">导入 Cookie</button>
                     </div>
 
-                    <!-- B站二维码登录 -->
-                    <div id="biliQRLoginSection" class="login-section">
+                    <!-- QR Code Login -->
+                    <div id="qrLoginSection" class="login-section">
                         <div style="text-align: center;">
-                            <div id="biliQRCodeContainer" style="display: inline-block; padding: 15px; background: white; border-radius: 8px; margin: 15px 0;">
-                                <img id="biliQRCodeImage" src="" alt="二维码加载中..." style="width: 160px; height: 160px;">
+                            <div id="qrCodeContainer" class="qr-code-box">
+                                <img id="qrCodeImage" src="" alt="二维码加载中..." style="width: 200px; height: 200px;">
                             </div>
-                            <p id="biliQRTip" style="color: var(--text-secondary); margin-top: 8px; font-size: 0.9rem;">请使用哔哩哔哩APP扫码登录</p>
-                            <button class="btn btn-primary" onclick="startBiliQRLogin()" style="margin-top: 10px; background: #00a1d6;">刷新二维码</button>
+                            <p id="qrTip" style="color: var(--text-secondary); margin-top: 10px;">请使用网易云音乐 APP 扫码登录</p>
+                            <button type="button" class="btn btn-primary" onclick="startQRLogin()" style="margin-top: 12px;">刷新二维码</button>
                         </div>
                     </div>
 
-                    <!-- B站退出登录按钮 -->
-                    <div id="biliLogoutSection" style="display: none; margin-top: 15px;">
-                        <button class="btn btn-secondary" onclick="biliLogout()" style="width: 100%;">退出登录</button>
-                    </div>
-                </div>
-            </div>
-            
-            <!-- Access Password Management -->
-            <div style="margin-top: 30px; padding-top: 30px; border-top: 1px solid var(--border-color);">
-                <h3 style="margin-bottom: 15px; font-size: 1.2rem; color: var(--text-primary);">访问密码管理</h3>
-                
-                <!-- API Hash Display -->
-                <div id="apiHashDisplay" style="display: none; margin-bottom: 20px; padding: 15px; background: rgba(0, 112, 243, 0.05); border: 2px solid rgba(0, 112, 243, 0.3); border-radius: 8px;">
-                    <p style="font-weight: 600; margin-bottom: 8px; color: var(--text-primary);">🔑 API 会话令牌（用于 API 调用）：</p>
-                    <div style="display: flex; gap: 10px; align-items: center;">
-                        <input type="text" id="apiHashValue" readonly class="input" style="flex: 1; font-family: monospace; font-size: 0.85rem;" value="">
-                        <button onclick="copyApiHash(event)" class="btn btn-primary" style="min-width: 80px;">📋 复制</button>
-                    </div>
-                    <p style="margin-top: 10px; font-size: 0.85rem; color: var(--text-secondary);">
-                        💡 在 API 请求中添加参数 <code style="background: rgba(0,0,0,0.1); padding: 2px 6px; border-radius: 3px;">access_token={your_token}</code> 即可直接访问
-                    </p>
-                </div>
-                
-                <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 15px;">
-                    修改访问密码后，所有用户需要使用新密码才能访问系统
-                </p>
-                <div class="input-group" style="flex-direction: column; gap: 15px;">
-                    <input type="password" id="currentPasswordForChange" class="input" placeholder="输入当前访问密码">
-                    <input type="password" id="newPasswordInput" class="input" placeholder="输入新密码（至少6位）" minlength="6">
-                    <input type="password" id="confirmPasswordInput" class="input" placeholder="确认新密码">
-                    <button class="btn btn-primary" onclick="changeAccessPassword()" style="background: #f59e0b;">
-                        🔒 修改访问密码
-                    </button>
-                </div>
-                <div id="passwordChangeResult" style="display: none; margin-top: 15px; padding: 15px; border-radius: 8px;">
-                    <p id="passwordChangeMessage" style="font-weight: 600;"></p>
-                    <div id="newHashDisplay" style="display: none; margin-top: 10px;">
-                        <p style="font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 5px;">新密码的Hash值：</p>
-                        <input type="text" id="newHashValue" readonly class="input" style="font-family: monospace; font-size: 0.85rem; margin-top: 5px;" value="">
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Search Card -->
-        <div class="card" id="searchCard">
-            <div class="input-group">
-                <div class="input-wrapper">
-                    <span class="search-icon-placeholder">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                    </span>
-                    <input 
-                        type="text" 
-                        id="searchInput" 
-                        class="input" 
-                        placeholder="输入歌曲名或歌手名..."
-                        onkeypress="if(event.key==='Enter') handleAction()"
-                    >
-                </div>
-                <button class="btn btn-primary" onclick="handleAction()" id="actionButton">
-                    查找视频
-                </button>
-            </div>
-            
-            <div class="options-grid">
-                <label class="checkbox-label">
-                    <input type="checkbox" id="optionMv" checked>
-                    <span>优先使用 MV</span>
-                </label>
-                <label class="checkbox-label">
-                    <input type="checkbox" id="optionGpu" checked>
-                    <span>启用硬件加速</span>
-                </label>
-                <div class="select-wrapper">
-                    <select id="optionLevel">
-                        <option value="standard">标准音质</option>
-                        <option value="higher">较高音质</option>
-                        <option value="exhigh">极高音质</option>
-                        <option value="lossless">无损音质</option>
-                    </select>
-                </div>
-            </div>
-        </div>
-
-        <!-- Playlist Card -->
-        <div class="card" id="playlistCard" style="display: none;">
-            <h2 style="margin-bottom: 20px; font-size: 1.5rem; display: flex; align-items: center; gap: 12px;">
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
-                歌单播放
-            </h2>
-            <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 20px;">
-                输入网易云音乐歌单链接或歌单ID，获取歌单中的所有歌曲
-            </p>
-            
-            <div class="input-group">
-                <div class="input-wrapper">
-                    <span class="search-icon-placeholder">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
-                    </span>
-                    <input 
-                        type="text" 
-                        id="playlistInput" 
-                        class="input" 
-                        placeholder="输入歌单链接或ID，如: https://music.163.com/playlist?id=123456 或 123456"
-                        onkeypress="if(event.key==='Enter') loadPlaylist()"
-                    >
-                </div>
-                <button class="btn btn-primary" onclick="loadPlaylist()">
-                    加载歌单
-                </button>
-            </div>
-
-            <!-- Playlist Info -->
-            <div id="playlistInfo" style="display: none; margin-top: 20px; padding: 15px; background: rgba(0, 112, 243, 0.05); border: 2px solid rgba(0, 112, 243, 0.2); border-radius: 8px;">
-                <div style="display: flex; gap: 15px; align-items: start;">
-                    <img id="playlistCover" src="" alt="歌单封面" style="width: 80px; height: 80px; border-radius: 8px; object-fit: cover;">
-                    <div style="flex: 1;">
-                        <h3 id="playlistName" style="margin-bottom: 5px; font-size: 1.1rem;"></h3>
-                        <p style="color: var(--text-secondary); font-size: 0.85rem; margin-bottom: 5px;">
-                            <span id="playlistCreator"></span> • <span id="playlistCount"></span> 首歌曲
-                        </p>
-                        <p style="color: var(--text-secondary); font-size: 0.85rem;">
-                            播放次数: <span id="playlistPlayCount"></span>
-                        </p>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Playlist Songs List -->
-            <div id="playlistSongs" style="display: none; margin-top: 20px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                    <h3 style="font-size: 1.1rem;">歌曲列表</h3>
-                    <button class="btn btn-secondary" onclick="playAllPlaylistSongs()" style="font-size: 0.85rem; padding: 8px 16px; display: inline-flex; align-items: center; gap: 6px;">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5v14l11-7z"/></svg> 播放全部
-                    </button>
-                </div>
-                <div id="playlistSongList" class="song-list">
-                    <!-- Playlist songs will be injected here -->
-                </div>
-            </div>
-
-            <!-- Loading State -->
-            <div id="playlistLoading" style="display: none; text-align: center; padding: 40px 0;">
-                <div class="spinner" style="margin: 0 auto 15px;"></div>
-                <p style="color: var(--text-secondary);">正在加载歌单...</p>
-            </div>
-        </div>
-
-        <!-- Player Card -->
-        <div id="videoPlayer" class="video-container">
-            <video id="video" controls autoplay></video>
-            <div class="video-info-panel">
-                <h3 style="font-size: 1rem; margin-bottom: 10px;">API Integration</h3>
-                <div class="api-tools">
-                    <label style="font-size: 0.8rem; font-weight: 600;">Request URL</label>
-                    <div class="api-url-group">
-                        <input type="text" id="apiUrl" readonly class="api-input" value="Waiting for playback...">
-                        <button onclick="copyApiUrl()" class="btn-copy">Copy</button>
-                    </div>
-                    
-                    <!-- User Quick URL (only shown when user is bound) -->
-                    <div id="userUrlSection" style="display: none; margin-top: 12px;">
-                        <label style="font-size: 0.8rem; font-weight: 600; color: var(--blue);">User Quick URL</label>
-                        <div class="api-url-group">
-                            <input type="text" id="userUrl" readonly class="api-input" value="">
-                            <button onclick="copyUserUrl()" class="btn-copy">Copy</button>
+                    <!-- SMS Login -->
+                    <div id="smsLoginSection" class="login-section" style="display: none;">
+                        <div class="admin-form-stack">
+                            <input type="tel" id="smsPhone" class="input vrc-input-plain" placeholder="请输入 11 位手机号" maxlength="11">
+                            <div class="admin-inline-row">
+                                <input type="text" id="smsCaptcha" class="input vrc-input-plain" placeholder="请输入短信验证码" maxlength="6">
+                                <button type="button" class="btn btn-secondary" onclick="sendSMSCode()" id="smsSendBtn" style="white-space: nowrap;">发送验证码</button>
+                            </div>
+                            <button type="button" class="btn btn-primary" onclick="verifySMSLogin()">登录</button>
                         </div>
-                        <p style="margin-top: 6px; font-size: 0.75rem; color: var(--text-secondary);">
-                            💡 使用此链接可直接播放您上次绑定的歌曲
-                        </p>
+                    </div>
+
+                    <!-- Password Login -->
+                    <div id="passwordLoginSection" class="login-section" style="display: none;">
+                        <div class="admin-form-stack">
+                            <input type="tel" id="pwdPhone" class="input vrc-input-plain" placeholder="请输入手机号" maxlength="11">
+                            <input type="password" id="pwdPassword" class="input vrc-input-plain" placeholder="请输入密码">
+                            <button type="button" class="btn btn-primary" onclick="passwordLogin()">登录</button>
+                        </div>
+                    </div>
+
+                    <!-- Cookie Import -->
+                    <div id="cookieLoginSection" class="login-section" style="display: none;">
+                        <div class="admin-form-stack">
+                            <textarea id="cookieInput" class="input vrc-input-plain admin-cookie-textarea" placeholder="请粘贴完整的 Cookie 字符串（例如：MUSIC_U=...; __csrf=...）"></textarea>
+                            <button type="button" class="btn btn-primary" onclick="importCookie()">导入 Cookie</button>
+                            <p class="vrc-field-hint">
+                                提示：从浏览器开发者工具中复制网易云音乐 Cookie，导入后会立即同步并刷新缓存。
+                            </p>
+                        </div>
                     </div>
                 </div>
+
+                <!-- Bilibili Account Login Card (Admin-only) -->
+                <div class="card admin-bili-card">
+                    <div class="admin-ncm-header">
+                        <div class="admin-bili-title-wrap">
+                            <h2 class="admin-bili-title">哔哩哔哩账号管理</h2>
+                            <span class="admin-bili-subtitle">可选 · 解锁 1080P/高码率</span>
+                        </div>
+                        <div class="admin-ncm-toolbar">
+                            <button type="button" class="btn btn-vrc-ghost vrc-action-btn" onclick="checkBiliLoginStatus()">
+                                刷新状态
+                            </button>
+                            <button type="button" id="biliLogoutBtn" class="btn btn-vrc-danger vrc-action-btn" onclick="biliLogout()" style="display: none;">
+                                退出 B站登录
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Bilibili Login Status -->
+                    <div id="biliLoginStatus" class="login-status admin-bili-status">
+                        <div id="biliLoginStatusContent" class="bili-status-content">
+                            <p id="biliLoginStatusText">检查 B站登录状态中...</p>
+                        </div>
+                    </div>
+
+                    <!-- Bilibili QR Login Trigger & Container -->
+                    <div class="bili-qr-controls">
+                        <button type="button" id="biliQrStartBtn" class="btn btn-bili-primary" onclick="startBiliQRLogin()">
+                            生成 B站扫码登录二维码
+                        </button>
+                    </div>
+
+                    <div id="biliQrSection" class="bili-qr-section" style="display: none;">
+                        <div class="qr-code-box bili-qr-box">
+                            <img id="biliQrCodeImage" src="" alt="B站登录二维码" style="width: 200px; height: 200px;">
+                        </div>
+                        <p id="biliQrTip" class="bili-qr-tip">请使用哔哩哔哩 APP 扫码登录</p>
+                    </div>
+                </div>
+
+                <!-- Collapsible Change Admin Password Card -->
+                <div class="card admin-pwd-card">
+                    <details id="changePwdDetails" class="admin-pwd-details">
+                        <summary class="admin-pwd-summary">
+                            <span>修改管理密码</span>
+                            <span class="admin-pwd-chevron">展开 / 收起</span>
+                        </summary>
+                        <div class="admin-pwd-body">
+                            <p class="vrc-field-hint" style="margin-bottom: 14px;">
+                                修改管理密码后，当前管理会话将自动退出，需使用新密码重新解锁「登录管理」（不影响正在进行的 VR 点歌）。
+                            </p>
+                            <div class="admin-form-stack">
+                                <input type="password" id="oldPasswordInput" class="input vrc-input-plain" placeholder="输入当前管理密码" autocomplete="current-password">
+                                <input type="password" id="newPasswordInput" class="input vrc-input-plain" placeholder="输入新管理密码（至少 6 位）" minlength="6" autocomplete="new-password">
+                                <input type="password" id="confirmPasswordInput" class="input vrc-input-plain" placeholder="确认新管理密码" autocomplete="new-password">
+                                <button type="button" class="btn btn-primary admin-pwd-submit" onclick="changeAccessPassword()">
+                                    保存新密码
+                                </button>
+                            </div>
+                            <div id="passwordChangeResult" class="pwd-change-result" style="display: none;">
+                                <p id="passwordChangeMessage"></p>
+                            </div>
+                        </div>
+                    </details>
+                </div>
             </div>
+
         </div>
 
-        <!-- Results Section -->
-        <div id="results" class="card" style="display: none; border: none; box-shadow: none; background: transparent; padding: 0;">
-            <div class="results-header">
-                <h2 id="resultsTitle">搜索结果</h2>
-                <span class="results-count" id="resultCount">0</span>
-            </div>
-            
-            <div id="songList" class="song-list">
-                <!-- Items will be injected here -->
-            </div>
-
-            <div class="pagination" id="pagination" style="display: none;">
-                <button onclick="prevPage()" id="btnPrev" class="btn-page">Previous</button>
-                <span id="pageInfo" style="font-size: 0.9rem; color: var(--text-secondary);">1 / 1</span>
-                <button onclick="nextPage()" id="btnNext" class="btn-page">Next</button>
-            </div>
-        </div>
     </div>
 
-    <script src="/static/js/app.js?v=20261227001"></script>
-
-    <!-- Floating Video Window -->
-    <div id="floatingVideo" class="floating-video">
-        <div class="floating-video-header">
-            <div class="floating-video-title" id="floatingVideoTitle">正在播放</div>
-            <div class="floating-video-controls">
-                <button class="floating-control-btn" onclick="toggleFloatingVideo()">−</button>
-                <button class="floating-control-btn" onclick="closeFloatingVideo()">×</button>
-            </div>
-        </div>
-        <video id="floatingVideoPlayer" controls></video>
-    </div>
+    <script src="/static/js/app.js?v=20261229005"></script>
 
     <!-- Status Toast -->
     <div id="statusToast" class="status-toast">
         <div class="status-toast-header">
-            <div class="status-toast-title">当前步骤</div>
+            <div class="status-toast-title">状态通知</div>
             <div class="status-toast-controls">
-                <button class="status-control-btn" onclick="toggleStatusToast()">−</button>
-                <button class="status-control-btn" onclick="closeStatusToast()">×</button>
+                <button type="button" class="status-control-btn" onclick="toggleStatusToast()">−</button>
+                <button type="button" class="status-control-btn" onclick="closeStatusToast()">×</button>
             </div>
         </div>
         <div class="status-toast-body">
