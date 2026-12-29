@@ -942,7 +942,11 @@ impl NcmClient {
         }
     }
 
-    async fn search_artists_raw(&self, keywords: &str, limit: i64) -> Vec<(i64, String, Vec<String>)> {
+    async fn search_artists_raw(
+        &self,
+        keywords: &str,
+        limit: i64,
+    ) -> Vec<(i64, String, Vec<String>, i64)> {
         let data = self.search_cloudsearch_raw(keywords, limit, 0, 100).await;
         if data.get("code").and_then(Value::as_i64) != Some(200) {
             return Vec::new();
@@ -969,7 +973,8 @@ impl NcmClient {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        Some((id, name, aliases))
+                        let music_size = a.get("musicSize").and_then(Value::as_i64).unwrap_or(0);
+                        Some((id, name, aliases, music_size))
                     })
                     .collect()
             })
@@ -986,16 +991,25 @@ impl NcmClient {
         }
 
         let artists = self.search_artists_raw(artist_name, 5).await;
+        let trimmed_target = artist_name.trim().to_lowercase();
         let matched = artists
             .iter()
-            .find(|(_, name, aliases)| {
-                normalize_match_text(name) == norm_target
+            .find(|(_, name, aliases, _)| {
+                name.trim().to_lowercase() == trimmed_target
                     || aliases
                         .iter()
-                        .any(|al| normalize_match_text(al) == norm_target)
+                        .any(|al| al.trim().to_lowercase() == trimmed_target)
             })
             .or_else(|| {
-                artists.iter().find(|(_, name, aliases)| {
+                artists.iter().find(|(_, name, aliases, _)| {
+                    normalize_match_text(name) == norm_target
+                        || aliases
+                            .iter()
+                            .any(|al| normalize_match_text(al) == norm_target)
+                })
+            })
+            .or_else(|| {
+                artists.iter().find(|(_, name, aliases, _)| {
                     let nn = normalize_match_text(name);
                     (!nn.is_empty() && (nn.contains(&norm_target) || norm_target.contains(&nn)))
                         || aliases.iter().any(|al| {
@@ -1005,7 +1019,7 @@ impl NcmClient {
                         })
                 })
             })
-            .map(|(id, name, _)| (*id, name.clone()));
+            .map(|(id, name, _, _)| (*id, name.clone()));
 
         self.artist_id_cache.set(norm_target, matched.clone());
         matched
@@ -1365,23 +1379,47 @@ impl NcmClient {
         let mut injected_ids: HashSet<i64> = HashSet::new();
 
         // 1. Pure artist query (e.g., "周杰伦", "Jay Chou")
-        if let Some((artist_id, _artist_name, _)) = artists.iter().find(|(_, name, aliases)| {
-            normalize_match_text(name) == norm_kw
-                || aliases
-                    .iter()
-                    .any(|al| normalize_match_text(al) == norm_kw)
-        }) {
-            let catalog = self.fetch_artist_songs_catalog(*artist_id).await;
-            let ranked = rank_artist_grey_songs(&catalog, *artist_id, &ext_hints, query_wants_alt);
-            for song in ranked.into_iter().take(max_results) {
-                if let Some(id) = song.get("id").and_then(Value::as_i64) {
-                    if injected_ids.insert(id) {
-                        injected.push(song);
+        // Guard against tiny fake indie accounts whose artist name happens to be a famous song title
+        // (e.g., artist named "稻香" or "起风了"): if external search #1 is a song titled == query by
+        // a DIFFERENT artist, treat the query as a song search, not a pure artist search.
+        let ext_top_is_song_by_other_artist = |artist_name: &str| -> bool {
+            ext_hints.first().is_some_and(|h| {
+                let primary = extract_primary_artist(&h.artist);
+                normalize_core_title(&h.title) == norm_kw
+                    && !artist_names_match(&primary, artist_name)
+            })
+        };
+        let ext_confirms_artist = |artist_name: &str| -> bool {
+            ext_hints.iter().take(2).any(|h| {
+                let primary = extract_primary_artist(&h.artist);
+                artist_names_match(&primary, artist_name)
+            })
+        };
+
+        if let Some((artist_id, artist_name, _, music_size)) =
+            artists.iter().find(|(_, name, aliases, _)| {
+                normalize_match_text(name) == norm_kw
+                    || aliases
+                        .iter()
+                        .any(|al| normalize_match_text(al) == norm_kw)
+            })
+        {
+            let looks_like_real_artist_query = !ext_top_is_song_by_other_artist(artist_name)
+                && (ext_confirms_artist(artist_name) || *music_size == 0 || *music_size >= 10);
+            if looks_like_real_artist_query {
+                let catalog = self.fetch_artist_songs_catalog(*artist_id).await;
+                let ranked =
+                    rank_artist_grey_songs(&catalog, *artist_id, &ext_hints, query_wants_alt);
+                for song in ranked.into_iter().take(max_results) {
+                    if let Some(id) = song.get("id").and_then(Value::as_i64) {
+                        if injected_ids.insert(id) {
+                            injected.push(song);
+                        }
                     }
                 }
-            }
-            if !injected.is_empty() {
-                return merge_songs_into_search_result(base_res, injected, max_results);
+                if !injected.is_empty() {
+                    return merge_songs_into_search_result(base_res, injected, max_results);
+                }
             }
         }
 
@@ -1447,9 +1485,10 @@ impl NcmClient {
 
         // 3. Bare song name / external reverse-lookup via Kugou (or Kuwo fallback)
         // Only resolves originals whose (title, primary_artist) are missing from NCM results.
+        // Stop promptly once we recover the primary grey original to keep search latency fast.
         let mut tried_pairs: HashSet<(String, String)> = HashSet::new();
-        for hint in &ext_hints {
-            if injected.len() >= 3 || (max_results == 1 && !injected.is_empty()) {
+        for hint in ext_hints.iter().take(3) {
+            if !injected.is_empty() {
                 break;
             }
             if !query_wants_alt && is_alt_or_live_text(&hint.title) {
@@ -1470,12 +1509,14 @@ impl NcmClient {
                 continue;
             }
 
+            // Strict artist match so imposter accounts like "周杰伦." do not mask real originals.
             let already_in_base = base_songs.iter().any(|s| {
-                song_matches_artist(s, None, &primary_artist)
+                song_matches_artist_strict(s, None, &primary_artist)
                     && song_title_strongly_matches(s, &hint.title)
+                    && (query_wants_alt || !is_song_alt_or_live(s))
             });
             let already_in_injected = injected.iter().any(|s| {
-                song_matches_artist(s, None, &primary_artist)
+                song_matches_artist_strict(s, None, &primary_artist)
                     && song_title_strongly_matches(s, &hint.title)
             });
             if already_in_base || already_in_injected {
@@ -1483,6 +1524,15 @@ impl NcmClient {
             }
 
             if let Some((artist_id, _)) = self.resolve_artist_by_name(&primary_artist).await {
+                // Re-check against base_songs using exact resolved NCM artist_id too
+                let already_by_id = base_songs.iter().any(|s| {
+                    song_matches_artist_strict(s, Some(artist_id), &primary_artist)
+                        && song_title_strongly_matches(s, &hint.title)
+                        && (query_wants_alt || !is_song_alt_or_live(s))
+                });
+                if already_by_id {
+                    continue;
+                }
                 if let Some(found) = self
                     .resolve_track_via_ncm_catalog(
                         artist_id,
@@ -1884,6 +1934,33 @@ fn song_matches_artist(song: &Value, expected_id: Option<i64>, expected_name: &s
     })
 }
 
+/// Strict artist matcher used to verify whether a base NCM result is truly by the authentic artist
+/// (prevents imposter accounts like "周杰伦." with trailing dots from masking real originals).
+fn song_matches_artist_strict(
+    song: &Value,
+    expected_id: Option<i64>,
+    expected_name: &str,
+) -> bool {
+    let Some(arr) = song.get("ar").and_then(Value::as_array) else {
+        return false;
+    };
+    let target = expected_name.trim().to_lowercase();
+    arr.iter().any(|ar| {
+        if let Some(eid) = expected_id {
+            if ar.get("id").and_then(Value::as_i64) == Some(eid) {
+                return true;
+            }
+            // If we know the exact NCM artist ID and this entry carries a different ID, reject imposters
+            if ar.get("id").and_then(Value::as_i64).is_some() {
+                return false;
+            }
+        }
+        ar.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.trim().to_lowercase() == target)
+    })
+}
+
 fn titles_overlap(a: &str, b: &str) -> bool {
     let na = normalize_core_title(a);
     let nb = normalize_core_title(b);
@@ -1930,10 +2007,10 @@ fn hint_relevant_to_query(title: &str, primary_artist: &str, query: &str) -> boo
 
 fn detect_artist_plus_song_query(
     keywords: &str,
-    artists: &[(i64, String, Vec<String>)],
+    artists: &[(i64, String, Vec<String>, i64)],
 ) -> Option<(i64, String, String)> {
     let lower_kw = keywords.to_lowercase();
-    for (id, name, aliases) in artists {
+    for (id, name, aliases, _) in artists {
         let mut candidates: Vec<&str> = vec![name.as_str()];
         for al in aliases {
             candidates.push(al.as_str());

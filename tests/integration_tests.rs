@@ -234,7 +234,22 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
                                 "artists": [{
                                     "id": 6452,
                                     "name": "周杰伦",
-                                    "alias": ["Jay Chou"]
+                                    "alias": ["Jay Chou"],
+                                    "musicSize": 589
+                                }]
+                            }
+                        }));
+                    }
+                    if kw == "稻香" {
+                        // Simulate a tiny unrelated artist named "稻香" to verify it does not hijack song search!
+                        return Json(json!({
+                            "code": 200,
+                            "result": {
+                                "artists": [{
+                                    "id": 77777,
+                                    "name": "稻香",
+                                    "alias": [],
+                                    "musicSize": 2
                                 }]
                             }
                         }));
@@ -267,21 +282,34 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
                     }));
                 }
                 if kw == "周杰伦 晴天" || kw == "夜曲" || kw == "稻香" || kw == "周杰伦" {
-                    // Simulate NCM hiding copyright-grey Jay Chou originals and returning only covers
+                    // Simulate NCM hiding copyright-grey Jay Chou originals and returning covers + imposter "周杰伦."
                     return Json(json!({
                         "code": 200,
                         "result": {
-                            "songs": [{
-                                "id": 999001,
-                                "name": format!("{kw} (翻唱版)"),
-                                "ar": [{"id": 8888, "name": "翻唱歌手"}],
-                                "al": {"name": "翻唱合辑", "picUrl": "https://img.example.com/cover_alt.jpg"},
-                                "dt": 210000,
-                                "mv": 0,
-                                "fee": 0,
-                                "st": 0,
-                                "privilege": {"st": 0}
-                            }]
+                            "songs": [
+                                {
+                                    "id": 999001,
+                                    "name": format!("{kw} (翻唱版)"),
+                                    "ar": [{"id": 8888, "name": "翻唱歌手"}],
+                                    "al": {"name": "翻唱合辑", "picUrl": "https://img.example.com/cover_alt.jpg"},
+                                    "dt": 210000,
+                                    "mv": 0,
+                                    "fee": 0,
+                                    "st": 0,
+                                    "privilege": {"st": 0}
+                                },
+                                {
+                                    "id": 999002,
+                                    "name": format!("{kw}（正式版）"),
+                                    "ar": [{"id": 51128649, "name": "周杰伦."}],
+                                    "al": {"name": "假冒合辑", "picUrl": "https://img.example.com/fake.jpg"},
+                                    "dt": 210000,
+                                    "mv": 0,
+                                    "fee": 0,
+                                    "st": 0,
+                                    "privilege": {"st": 0}
+                                }
+                            ]
                         }
                     }));
                 }
