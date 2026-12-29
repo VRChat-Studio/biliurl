@@ -3415,7 +3415,54 @@ fn vrc_public_headers(include_vary: bool) -> HeaderMap {
     headers
 }
 
-fn vrc_public_json(status: StatusCode, value: Value, include_vary: bool) -> Response {
+fn has_balanced_ascii_braces(s: &str) -> bool {
+    let mut depth: i32 = 0;
+    for b in s.bytes() {
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth < 0 {
+                return false;
+            }
+        }
+    }
+    depth == 0
+}
+
+/// VRChat SDK's `VRCJson.TryDeserializeFromJson` has a parser bug where unmatched ASCII `{` or `}`
+/// inside strings of nested JSON objects causes `TokenError.UnableToParse`.
+/// Replace ASCII braces with fullwidth equivalents inside nested values (while preserving valid
+/// balanced JSON metadata lines inside lyric payloads).
+fn sanitize_vrc_json_braces(value: &mut Value, depth: usize, parent_key: Option<&str>) {
+    match value {
+        Value::String(s) => {
+            if depth >= 2 && (s.contains('{') || s.contains('}')) {
+                let is_lyric_field = matches!(
+                    parent_key,
+                    Some("lyric" | "transLyric" | "yrcLyric" | "ytlrcLyric" | "romaLyric")
+                );
+                if !is_lyric_field || !has_balanced_ascii_braces(s) {
+                    *s = s.replace('{', "｛").replace('}', "｝");
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                sanitize_vrc_json_braces(item, depth + 1, parent_key);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                sanitize_vrc_json_braces(v, depth + 1, Some(k.as_str()));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn vrc_public_json(status: StatusCode, mut value: Value, include_vary: bool) -> Response {
+    sanitize_vrc_json_braces(&mut value, 0, None);
     (status, vrc_public_headers(include_vary), Json(value)).into_response()
 }
 

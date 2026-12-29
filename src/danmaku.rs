@@ -498,6 +498,11 @@ fn sanitize_danmaku_text(raw: &str) -> Option<String> {
     for ch in raw.chars() {
         let mapped = match ch {
             '\t' | '\r' | '\n' => ' ',
+            // VRChat SDK's VRCJson parser fails with UnableToParse when an unmatched ASCII
+            // '{' or '}' appears inside a string within a nested JSON object (e.g. inlineDanmaku).
+            // Map to visually equivalent fullwidth braces so VRCJson always parses cleanly.
+            '{' => '｛',
+            '}' => '｝',
             c if c.is_control() => continue,
             c => c,
         };
@@ -997,5 +1002,35 @@ mod tests {
         assert_eq!(selected[1].text, "顶部弹幕");
         assert!(tsv.contains("1200\t1\t25\tFFFFFF\t哈哈哈哈"));
         assert!(tsv.contains("1400\t5\t25\tFF6699\t顶部弹幕"));
+    }
+
+    #[test]
+    fn test_sanitize_danmaku_replaces_ascii_braces_for_vrcjson_safety() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&encode_elem(
+            1000,
+            1,
+            25,
+            0xFFFFFF,
+            "你们不是懂cs吗{哭",
+            9,
+            0,
+        ));
+        payload.extend_from_slice(&encode_elem(
+            2000,
+            1,
+            25,
+            0xFFFFFF,
+            "笑死}哈哈哈{啊}",
+            8,
+            0,
+        ));
+
+        let items = decode_seg_protobuf(&payload);
+        assert_eq!(items.len(), 2);
+        assert!(!items[0].text.contains('{'));
+        assert!(!items[0].text.contains('}'));
+        assert_eq!(items[0].text, "你们不是懂cs吗｛哭");
+        assert_eq!(items[1].text, "笑死｝哈哈哈｛啊｝");
     }
 }
