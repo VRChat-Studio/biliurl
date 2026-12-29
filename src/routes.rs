@@ -25,7 +25,7 @@ use crate::bili::{BiliError, BiliResolvedStream, BiliTarget, BiliVideoInfo, BILI
 use crate::config::{is_valid_audio_level, is_valid_gpu_device, ALLOWED_AUDIO_LEVELS};
 use crate::danmaku::{fetch_danmaku_cached, CachedDanmaku};
 use crate::lyrics::{fetch_lyrics_for_vrc, fetch_lyrics_payload};
-use crate::ncm::extract_song_id_from_url;
+use crate::ncm::{extract_song_id_from_url, NcmClient};
 use crate::state::{AppState, AudioRemuxCache};
 use crate::video::{serve_file_with_range, serve_inline_audio_with_range, VideoError};
 use crate::vrc_room::{
@@ -1643,6 +1643,7 @@ async fn play_vrc_main(
         &state.db,
         &state.config.lyrics_primary_url,
         state.ncm_client.api_base_url(),
+        state.ncm_client.real_ip(),
         state.config.lyrics_retry_backoff_ms,
         parsed_song_id,
     )
@@ -2754,6 +2755,7 @@ async fn get_lyric(State(state): State<Arc<AppState>>, Query(q): Query<LyricQuer
         &state.db,
         &state.config.lyrics_primary_url,
         state.ncm_client.api_base_url(),
+        state.ncm_client.real_ip(),
         state.config.lyrics_retry_backoff_ms,
         song_id,
         2,
@@ -2824,6 +2826,8 @@ async fn search_song(
                 })
                 .unwrap_or_default();
             let al = song.get("al");
+            let st = NcmClient::song_status_code(song);
+            let is_grey = NcmClient::is_grey_song(song);
             json!({
                 "id": song.get("id").cloned().unwrap_or(Value::Null),
                 "name": song.get("name").and_then(Value::as_str).unwrap_or(""),
@@ -2833,6 +2837,8 @@ async fn search_song(
                 "picUrl": al.and_then(|a| a.get("picUrl")).and_then(Value::as_str).unwrap_or(""),
                 "mvId": song.get("mv").and_then(Value::as_i64).unwrap_or(0),
                 "fee": song.get("fee").and_then(Value::as_i64).unwrap_or(0),
+                "st": st,
+                "isGrey": is_grey,
             })
         })
         .collect();
@@ -3248,6 +3254,7 @@ async fn generate_video_route(
             &state.db,
             &state.config.lyrics_primary_url,
             state.ncm_client.api_base_url(),
+            state.ncm_client.real_ip(),
             state.config.lyrics_retry_backoff_ms,
             song_id,
             2,
@@ -3568,6 +3575,7 @@ fn spawn_prefetch_warmup(state: Arc<AppState>, hints: Vec<PrefetchHint>) {
                     &st_lyrics.db,
                     &st_lyrics.config.lyrics_primary_url,
                     st_lyrics.ncm_client.api_base_url(),
+                    st_lyrics.ncm_client.real_ip(),
                     st_lyrics.config.lyrics_retry_backoff_ms,
                     song_id,
                 )
@@ -3609,6 +3617,7 @@ async fn build_vrc_snapshot_response(state: &AppState, snap: VrcRoomSnapshot) ->
             &state.db,
             &state.config.lyrics_primary_url,
             state.ncm_client.api_base_url(),
+            state.ncm_client.real_ip(),
             state.config.lyrics_retry_backoff_ms,
             snap.current_song_id,
         )
@@ -4245,6 +4254,7 @@ async fn vrc_global_audio_slot(
         &state.db,
         &state.config.lyrics_primary_url,
         state.ncm_client.api_base_url(),
+        state.ncm_client.real_ip(),
         state.config.lyrics_retry_backoff_ms,
         entry.song_id,
     )

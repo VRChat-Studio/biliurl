@@ -488,6 +488,10 @@ async function searchSongs(page = 1) {
                 const song = detailData && detailData.songs && detailData.songs[0];
                 if (song) {
                     const artists = (song.ar || []).map((a) => a.name).filter(Boolean).join(', ') || '未知歌手';
+                    const privSt = detailData && Array.isArray(detailData.privileges) && detailData.privileges[0]
+                        ? Number(detailData.privileges[0].st)
+                        : Number(song.st || 0);
+                    const isGrey = (Number.isFinite(privSt) && privSt < 0) || Boolean(song.noCopyrightRcmd);
                     currentResults = [{
                         id: song.id,
                         name: song.name || `Song ${directSongId}`,
@@ -496,7 +500,9 @@ async function searchSongs(page = 1) {
                         duration: Number(song.dt || 0),
                         picUrl: (song.al && song.al.picUrl) || '',
                         fee: song.fee || 0,
-                        mvId: Number(song.mv || 0)
+                        mvId: Number(song.mv || 0),
+                        st: Number.isFinite(privSt) ? privSt : 0,
+                        isGrey
                     }];
                     if (resultsTitle) resultsTitle.textContent = `歌曲解析结果 (ID: ${directSongId})`;
                     displayResults(currentResults);
@@ -599,6 +605,7 @@ function displayResults(songs) {
     const html = songs.map((song, index) => {
         const fee = song.fee || 0;
         const mvId = Number(song.mvId || song.mv || 0);
+        const isGrey = Boolean(song.isGrey || (typeof song.st === 'number' && song.st < 0));
         const coverSrc = formatCoverUrl(song.picUrl, '60y60');
         const safeName = escapeHtml(song.name || '未知歌曲');
         const safeArtist = escapeHtml(song.artist || '未知歌手');
@@ -613,6 +620,7 @@ function displayResults(songs) {
                     <div class="song-name">
                         <span class="source-badge source-badge-ncm">网易云</span>
                         <span class="song-name-text">${safeName}</span>
+                        ${isGrey ? '<span class="badge badge-unblock" title="网易云无版权原唱，播放时自动尝试解灰">解灰</span>' : ''}
                         ${fee === 1 ? '<span class="badge badge-vip">VIP</span>' : ''}
                         ${mvId > 0 ? '<span class="badge badge-mv">MV</span>' : ''}
                     </div>
@@ -902,6 +910,8 @@ function displayInlinePlaylistResults(info, songs) {
         const album = (song.al && song.al.name) || '';
         const picUrl = safeImageUrl((song.al && song.al.picUrl) || '');
         const isVip = (song.fee || 0) === 1;
+        const songSt = Number((song.privilege && song.privilege.st) ?? song.st ?? 0);
+        const isGrey = (Number.isFinite(songSt) && songSt < 0) || Boolean(song.noCopyrightRcmd);
         const mvId = Number(song.mv || song.mvId || 0);
         const safeSongName = escapeHtml(song.name || '未知歌曲');
         const safeArtists = escapeHtml(artists);
@@ -916,6 +926,7 @@ function displayInlinePlaylistResults(info, songs) {
                 <div class="song-info">
                     <div class="song-name">
                         <span class="song-name-text">${safeSongName}</span>
+                        ${isGrey ? '<span class="badge badge-unblock" title="网易云无版权原唱，播放时自动尝试解灰">解灰</span>' : ''}
                         ${isVip ? '<span class="badge badge-vip">VIP</span>' : ''}
                         ${mvId > 0 ? '<span class="badge badge-mv">MV</span>' : ''}
                     </div>

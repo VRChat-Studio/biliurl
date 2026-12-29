@@ -48,6 +48,11 @@ struct MockUpstreamState {
     last_bili_playurl_try_look: std::sync::Mutex<Option<String>>,
     last_bili_search_cookie: std::sync::Mutex<Option<String>>,
     last_bili_search_dm_list: std::sync::Mutex<Option<String>>,
+    last_ncm_real_ip: std::sync::Mutex<Option<String>>,
+    ncm_artist_songs_calls: AtomicUsize,
+    ncm_artist_album_calls: AtomicUsize,
+    ncm_album_calls: AtomicUsize,
+    kugou_search_down: AtomicBool,
     base_url: std::sync::Mutex<String>,
 }
 
@@ -215,8 +220,30 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
         )
         .route(
             "/ncm/cloudsearch",
-            get(|Query(q): Query<BTreeMap<String, String>>| async move {
+            get(|State(m): State<Arc<MockUpstreamState>>, Query(q): Query<BTreeMap<String, String>>| async move {
+                if let Some(ip) = q.get("realIP") {
+                    *m.last_ncm_real_ip.lock().unwrap() = Some(ip.clone());
+                }
                 let kw = q.get("keywords").map(String::as_str).unwrap_or("");
+                let stype = q.get("type").map(String::as_str).unwrap_or("1");
+                if stype == "100" {
+                    if kw.contains("周杰伦") || kw.eq_ignore_ascii_case("jay chou") {
+                        return Json(json!({
+                            "code": 200,
+                            "result": {
+                                "artists": [{
+                                    "id": 6452,
+                                    "name": "周杰伦",
+                                    "alias": ["Jay Chou"]
+                                }]
+                            }
+                        }));
+                    }
+                    return Json(json!({
+                        "code": 200,
+                        "result": {"artists": []}
+                    }));
+                }
                 if kw == "__no_match__" {
                     return Json(json!({
                         "code": 200,
@@ -239,6 +266,25 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
                         }
                     }));
                 }
+                if kw == "周杰伦 晴天" || kw == "夜曲" || kw == "稻香" || kw == "周杰伦" {
+                    // Simulate NCM hiding copyright-grey Jay Chou originals and returning only covers
+                    return Json(json!({
+                        "code": 200,
+                        "result": {
+                            "songs": [{
+                                "id": 999001,
+                                "name": format!("{kw} (翻唱版)"),
+                                "ar": [{"id": 8888, "name": "翻唱歌手"}],
+                                "al": {"name": "翻唱合辑", "picUrl": "https://img.example.com/cover_alt.jpg"},
+                                "dt": 210000,
+                                "mv": 0,
+                                "fee": 0,
+                                "st": 0,
+                                "privilege": {"st": 0}
+                            }]
+                        }
+                    }));
+                }
                 Json(json!({
                     "code": 200,
                     "result": {
@@ -253,6 +299,145 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
                         }]
                     }
                 }))
+            }),
+        )
+        .route(
+            "/ncm/artist/songs",
+            get(|State(m): State<Arc<MockUpstreamState>>, Query(q): Query<BTreeMap<String, String>>| async move {
+                m.ncm_artist_songs_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(ip) = q.get("realIP") {
+                    *m.last_ncm_real_ip.lock().unwrap() = Some(ip.clone());
+                }
+                let id = q.get("id").map(String::as_str).unwrap_or("");
+                if id == "6452" {
+                    return Json(json!({
+                        "code": 200,
+                        "total": 3,
+                        "more": false,
+                        "songs": [
+                            {
+                                "id": 186016,
+                                "name": "晴天",
+                                "ar": [{"id": 6452, "name": "周杰伦"}],
+                                "al": {"id": 18905, "name": "叶惠美", "picUrl": "https://img.example.com/qingtian.jpg"},
+                                "dt": 269000,
+                                "mv": 0,
+                                "fee": 0,
+                                "pop": 100,
+                                "st": -1,
+                                "privilege": {"st": -200}
+                            },
+                            {
+                                "id": 185904,
+                                "name": "夜曲",
+                                "ar": [{"id": 6452, "name": "周杰伦"}],
+                                "al": {"id": 18896, "name": "11月的萧邦", "picUrl": "https://img.example.com/yequ.jpg"},
+                                "dt": 226827,
+                                "mv": 504364,
+                                "fee": 0,
+                                "pop": 100,
+                                "st": -1,
+                                "privilege": {"st": -200}
+                            },
+                            {
+                                "id": 185709,
+                                "name": "稻香",
+                                "ar": [{"id": 6452, "name": "周杰伦"}],
+                                "al": {"id": 18877, "name": "魔杰座", "picUrl": "https://img.example.com/daoxiang.jpg"},
+                                "dt": 223000,
+                                "mv": 0,
+                                "fee": 0,
+                                "pop": 95,
+                                "st": -1,
+                                "privilege": {"st": -200}
+                            }
+                        ]
+                    }));
+                }
+                Json(json!({"code": 200, "total": 0, "more": false, "songs": []}))
+            }),
+        )
+        .route(
+            "/ncm/artist/album",
+            get(|State(m): State<Arc<MockUpstreamState>>, Query(q): Query<BTreeMap<String, String>>| async move {
+                m.ncm_artist_album_calls.fetch_add(1, Ordering::SeqCst);
+                let id = q.get("id").map(String::as_str).unwrap_or("");
+                if id == "6452" {
+                    return Json(json!({
+                        "code": 200,
+                        "hotAlbums": [
+                            {"id": 18905, "name": "叶惠美"},
+                            {"id": 18896, "name": "11月的萧邦"},
+                            {"id": 18877, "name": "魔杰座"}
+                        ]
+                    }));
+                }
+                Json(json!({"code": 200, "hotAlbums": []}))
+            }),
+        )
+        .route(
+            "/ncm/album",
+            get(|State(m): State<Arc<MockUpstreamState>>, Query(q): Query<BTreeMap<String, String>>| async move {
+                m.ncm_album_calls.fetch_add(1, Ordering::SeqCst);
+                let id = q.get("id").map(String::as_str).unwrap_or("");
+                if id == "18896" {
+                    return Json(json!({
+                        "code": 200,
+                        "songs": [{
+                            "id": 185904,
+                            "name": "夜曲",
+                            "ar": [{"id": 6452, "name": "周杰伦"}],
+                            "al": {"id": 18896, "name": "11月的萧邦", "picUrl": "https://img.example.com/yequ.jpg"},
+                            "dt": 226827,
+                            "mv": 504364,
+                            "fee": 0,
+                            "st": -1,
+                            "privilege": {"st": -200}
+                        }]
+                    }));
+                }
+                if id == "18877" {
+                    return Json(json!({
+                        "code": 200,
+                        "songs": [{
+                            "id": 185709,
+                            "name": "稻香",
+                            "ar": [{"id": 6452, "name": "周杰伦"}],
+                            "al": {"id": 18877, "name": "魔杰座", "picUrl": "https://img.example.com/daoxiang.jpg"},
+                            "dt": 223000,
+                            "mv": 0,
+                            "fee": 0,
+                            "st": -1,
+                            "privilege": {"st": -200}
+                        }]
+                    }));
+                }
+                Json(json!({"code": 200, "songs": []}))
+            }),
+        )
+        .route(
+            "/kugou/search",
+            get(|State(m): State<Arc<MockUpstreamState>>, Query(q): Query<BTreeMap<String, String>>| async move {
+                if m.kugou_search_down.load(Ordering::SeqCst) {
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"status": 0})));
+                }
+                let kw = q.get("keyword").map(String::as_str).unwrap_or("");
+                let info = match kw {
+                    "夜曲" => json!([{"songname": "夜曲", "singername": "周杰伦", "album_name": "十一月的萧邦"}]),
+                    "周杰伦" => json!([{"songname": "晴天", "singername": "周杰伦", "album_name": "叶惠美"}]),
+                    _ => json!([]),
+                };
+                (StatusCode::OK, Json(json!({"status": 1, "data": {"info": info}})))
+            }),
+        )
+        .route(
+            "/kuwo/search",
+            get(|Query(q): Query<BTreeMap<String, String>>| async move {
+                let kw = q.get("all").map(String::as_str).unwrap_or("");
+                if kw == "稻香" {
+                    return "{'HIT':'100','abslist':[{'SONGNAME':'稻香','ARTIST':'周杰伦','ALBUM':'魔杰座'}]}".to_string();
+                }
+                "{'HIT':'0','abslist':[]}".to_string()
             }),
         )
         .route(
@@ -769,6 +954,9 @@ impl TestEnv {
         cfg.dev_mode = false;
         cfg.ncm_access_password = Some("TestInitPass123!".to_string());
         cfg.ncm_api_base_url = format!("{base_url}/ncm/");
+        cfg.ncm_real_ip = Some("116.25.146.177".to_string());
+        cfg.kugou_search_url = format!("{base_url}/kugou/search");
+        cfg.kuwo_search_url = format!("{base_url}/kuwo/search");
         cfg.lyrics_primary_url = format!("{base_url}/primary-lyrics");
         cfg.lyrics_retry_backoff_ms = 5;
         cfg.bili_api_base_url = format!("{base_url}/bili-api");
@@ -3884,5 +4072,88 @@ async fn test_27_bili_danmaku_protobuf_xml_fallback_and_vrc_reused_endpoints() {
     assert_eq!(j_slot["danmakuFormat"], json!("xml"));
     assert_eq!(j_slot["danmakuCount"], json!(2));
     assert!(j_slot["danmaku"].as_str().unwrap().contains("底部XML"));
+}
+
+#[tokio::test]
+async fn test_28_ncm_real_ip_and_grey_song_search_completion() {
+    let env = TestEnv::new().await;
+
+    // 1. Bare song search "夜曲": NCM cloudsearch hides original -> Kugou reverse-lookup
+    //    ("十一月的萧邦" normalized to "11月的萧邦") -> NCM /artist/album + /album -> grey original #1
+    let r_yequ = env
+        .send(
+            Request::get("/search?keywords=%E5%A4%9C%E6%9B%B2&limit=10&offset=0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_yequ.status(), StatusCode::OK);
+    let j_yequ = resp_json(r_yequ).await;
+    let songs_yequ = j_yequ["songs"].as_array().unwrap();
+    assert!(!songs_yequ.is_empty());
+    assert_eq!(songs_yequ[0]["id"], json!(185904));
+    assert_eq!(songs_yequ[0]["name"], json!("夜曲"));
+    assert_eq!(songs_yequ[0]["artist"], json!("周杰伦"));
+    assert_eq!(songs_yequ[0]["isGrey"], json!(true));
+    assert_eq!(songs_yequ[0]["st"], json!(-200));
+    assert_eq!(
+        env.mock.last_ncm_real_ip.lock().unwrap().as_deref(),
+        Some("116.25.146.177"),
+        "NCM requests must include configured domestic realIP"
+    );
+    assert!(env.mock.ncm_album_calls.load(Ordering::SeqCst) >= 1);
+
+    // 2. Artist + Song search "周杰伦 晴天": NCM type=100 -> /artist/songs -> grey original #1
+    let r_jay_qt = env
+        .send(
+            Request::get("/search?keywords=%E5%91%A8%E6%9D%B0%E4%BC%A6%20%E6%99%B4%E5%A4%A9&limit=10&offset=0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_jay_qt.status(), StatusCode::OK);
+    let j_jay_qt = resp_json(r_jay_qt).await;
+    let songs_jay_qt = j_jay_qt["songs"].as_array().unwrap();
+    assert_eq!(songs_jay_qt[0]["id"], json!(186016));
+    assert_eq!(songs_jay_qt[0]["name"], json!("晴天"));
+    assert_eq!(songs_jay_qt[0]["isGrey"], json!(true));
+    let artist_calls_first = env.mock.ncm_artist_songs_calls.load(Ordering::SeqCst);
+    assert_eq!(artist_calls_first, 1);
+
+    // 3. Pure artist search "周杰伦" hits in-memory artist catalog cache (no extra /artist/songs fetch!)
+    let r_jay = env
+        .send(
+            Request::get("/search?keywords=%E5%91%A8%E6%9D%B0%E4%BC%A6&limit=10&offset=0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_jay.status(), StatusCode::OK);
+    let j_jay = resp_json(r_jay).await;
+    let songs_jay = j_jay["songs"].as_array().unwrap();
+    assert_eq!(songs_jay[0]["id"], json!(186016));
+    assert_eq!(songs_jay[0]["isGrey"], json!(true));
+    assert_eq!(
+        env.mock.ncm_artist_songs_calls.load(Ordering::SeqCst),
+        artist_calls_first,
+        "artist/songs catalog must be served from RAM cache"
+    );
+
+    // 4. Bare song search "稻香" when Kugou fails -> automatically falls back to Kuwo single-quoted JSON parser
+    env.mock.kugou_search_down.store(true, Ordering::SeqCst);
+    let r_dx = env
+        .send(
+            Request::get("/search?keywords=%E7%A8%BB%E9%A6%99&limit=10&offset=0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_dx.status(), StatusCode::OK);
+    let j_dx = resp_json(r_dx).await;
+    let songs_dx = j_dx["songs"].as_array().unwrap();
+    assert_eq!(songs_dx[0]["id"], json!(185709));
+    assert_eq!(songs_dx[0]["name"], json!("稻香"));
+    assert_eq!(songs_dx[0]["artist"], json!("周杰伦"));
+    assert_eq!(songs_dx[0]["isGrey"], json!(true));
 }
 

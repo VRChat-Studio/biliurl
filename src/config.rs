@@ -21,6 +21,9 @@ pub const DEFAULT_BILI_QUALITY: i32 = 64;
 pub const DEFAULT_LYRICS_PRIMARY_URL: &str = "https://lyrics.0061226.xyz/api/lyric";
 pub const DEFAULT_BILI_API_BASE_URL: &str = "https://api.bilibili.com";
 pub const DEFAULT_BILI_PASSPORT_BASE_URL: &str = "https://passport.bilibili.com";
+pub const DEFAULT_NCM_REAL_IP: &str = "116.25.146.177";
+pub const DEFAULT_KUGOU_SEARCH_URL: &str = "http://mobilecdn.kugou.com/api/v3/search/song";
+pub const DEFAULT_KUWO_SEARCH_URL: &str = "http://search.kuwo.cn/r.s";
 
 pub fn gpu_device_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -43,6 +46,9 @@ pub struct AppConfig {
     pub dev_mode: bool,
     pub ncm_cookie_secure: String,
     pub ncm_api_base_url: String,
+    pub ncm_real_ip: Option<String>,
+    pub kugou_search_url: String,
+    pub kuwo_search_url: String,
     pub lyrics_primary_url: String,
     pub lyrics_retry_backoff_ms: u64,
     pub bili_api_base_url: String,
@@ -97,6 +103,33 @@ impl AppConfig {
         } else {
             format!("{raw_api_base}/")
         };
+
+        let ncm_real_ip = match env::var("NCM_REAL_IP") {
+            Ok(v) => {
+                let trimmed = v.trim();
+                if trimmed.is_empty()
+                    || matches!(
+                        trimmed.to_ascii_lowercase().as_str(),
+                        "0" | "false" | "off" | "none"
+                    )
+                {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            Err(_) => Some(DEFAULT_NCM_REAL_IP.to_string()),
+        };
+
+        let kugou_search_url = env::var("KUGOU_SEARCH_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| DEFAULT_KUGOU_SEARCH_URL.to_string());
+
+        let kuwo_search_url = env::var("KUWO_SEARCH_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| DEFAULT_KUWO_SEARCH_URL.to_string());
 
         let lyrics_primary_url = env::var("LYRICS_PRIMARY_URL")
             .ok()
@@ -171,6 +204,9 @@ impl AppConfig {
             dev_mode,
             ncm_cookie_secure,
             ncm_api_base_url,
+            ncm_real_ip,
+            kugou_search_url,
+            kuwo_search_url,
             lyrics_primary_url,
             lyrics_retry_backoff_ms,
             bili_api_base_url,

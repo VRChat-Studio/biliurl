@@ -851,7 +851,13 @@ impl AppState {
 
         let rate_limiter = InMemoryRateLimiter::new(MAX_CACHE_ENTRIES);
         let ncm_cookies = CookieStore::new(config.cookie_file(), config.guest_cookie_file());
-        let ncm_client = NcmClient::new(http.clone(), config.ncm_api_base_url.clone());
+        let ncm_client = NcmClient::with_options(
+            http.clone(),
+            config.ncm_api_base_url.clone(),
+            config.ncm_real_ip.clone(),
+            config.kugou_search_url.clone(),
+            config.kuwo_search_url.clone(),
+        );
         let bili_cookies = BiliCookieStore::new(config.bili_cookie_file());
         let bili_client = BiliClient::new(
             http.clone(),

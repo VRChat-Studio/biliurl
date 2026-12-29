@@ -155,6 +155,7 @@ pub async fn fetch_lyrics_payload(
     db: &DatabaseManager,
     lyrics_primary_url: &str,
     ncm_api_base_url: &str,
+    ncm_real_ip: Option<&str>,
     retry_backoff_ms: u64,
     song_id: i64,
     max_retries: usize,
@@ -211,12 +212,14 @@ pub async fn fetch_lyrics_payload(
     // 2a. Local fallback #1: {NCM_API_BASE_URL}lyric/new?id= (provides YRC/ytlrc/romalrc)
     let mut empty_200_fallback: Option<Value> = None;
     let new_url = format!("{ncm_api_base_url}lyric/new");
-    match http
+    let mut new_req = http
         .get(&new_url)
         .query(&[("id", song_id.to_string())])
-        .timeout(Duration::from_secs(timeout_secs))
-        .send()
-        .await
+        .timeout(Duration::from_secs(timeout_secs));
+    if let Some(ip) = ncm_real_ip.filter(|s| !s.is_empty()) {
+        new_req = new_req.query(&[("realIP", ip)]);
+    }
+    match new_req.send().await
     {
         Ok(resp) if resp.status().is_success() => {
             if let Ok(local_data) = resp.json::<Value>().await {
@@ -242,12 +245,14 @@ pub async fn fetch_lyrics_payload(
 
     // 2b. Local fallback #2: {NCM_API_BASE_URL}lyric?id=
     let legacy_url = format!("{ncm_api_base_url}lyric");
-    match http
+    let mut legacy_req = http
         .get(&legacy_url)
         .query(&[("id", song_id.to_string())])
-        .timeout(Duration::from_secs(timeout_secs))
-        .send()
-        .await
+        .timeout(Duration::from_secs(timeout_secs));
+    if let Some(ip) = ncm_real_ip.filter(|s| !s.is_empty()) {
+        legacy_req = legacy_req.query(&[("realIP", ip)]);
+    }
+    match legacy_req.send().await
     {
         Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
             Ok(local_data) => {
@@ -291,6 +296,7 @@ pub async fn fetch_lyrics_for_vrc(
     db: &DatabaseManager,
     lyrics_primary_url: &str,
     ncm_api_base_url: &str,
+    ncm_real_ip: Option<&str>,
     retry_backoff_ms: u64,
     song_id: i64,
 ) -> VrcLyricsResult {
@@ -299,6 +305,7 @@ pub async fn fetch_lyrics_for_vrc(
         db,
         lyrics_primary_url,
         ncm_api_base_url,
+        ncm_real_ip,
         retry_backoff_ms,
         song_id,
         1,
