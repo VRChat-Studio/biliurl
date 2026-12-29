@@ -121,6 +121,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "dotenvy",
+ "flate2",
  "form_urlencoded",
  "futures-util",
  "hex",

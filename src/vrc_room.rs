@@ -109,6 +109,7 @@ pub struct AudioSlotEntry {
     pub title: String,
     pub artist: String,
     pub pic_url: String,
+    pub duration_ms: i64,
     pub updated_at: f64,
 }
 
@@ -136,6 +137,7 @@ pub struct PrefetchHint {
     pub level: String,
     pub unblock: bool,
     pub pic_url: String,
+    pub duration_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +250,9 @@ pub struct VrcRoomSnapshot {
     pub rev: u64,
     pub play_mode: u8,
     pub current_index: i32,
+    pub current_source: String,
+    pub current_bvid: String,
+    pub current_bili_cid: i64,
     pub current_media_type: String,
     pub prefetch_media_type: String,
     pub audio_slot: i32,
@@ -400,6 +405,9 @@ impl VrcRoom {
 
         let (
             current_song_id,
+            current_source,
+            current_bvid,
+            current_bili_cid,
             current_title,
             current_artist,
             current_duration_sec,
@@ -407,12 +415,24 @@ impl VrcRoom {
         ) = match current {
             Some(t) => (
                 t.song_id,
+                t.source.clone(),
+                t.bvid.clone(),
+                t.bili_cid,
                 t.title.clone(),
                 t.artist.clone(),
                 (t.duration_ms.max(0)) / 1000,
                 t.media_type().to_string(),
             ),
-            None => (0, String::new(), String::new(), 0, "audio".to_string()),
+            None => (
+                0,
+                "ncm".to_string(),
+                String::new(),
+                0,
+                String::new(),
+                String::new(),
+                0,
+                "audio".to_string(),
+            ),
         };
 
         let prefetch_media_type = prefetch
@@ -428,6 +448,9 @@ impl VrcRoom {
             rev: self.rev,
             play_mode: self.play_mode,
             current_index: self.current_index,
+            current_source,
+            current_bvid,
+            current_bili_cid,
             current_media_type,
             prefetch_media_type,
             audio_slot: self.audio_slot,
@@ -748,6 +771,7 @@ impl VrcRoomInner {
                         title: track.title.clone(),
                         artist: track.artist.clone(),
                         pic_url: track.pic_url.clone(),
+                        duration_ms: track.duration_ms,
                         updated_at: now,
                     },
                     &[old_a, old_pa, old_pfa],
@@ -788,6 +812,7 @@ impl VrcRoomInner {
                     level,
                     unblock: false,
                     pic_url: track.pic_url,
+                    duration_ms: track.duration_ms,
                 });
 
                 if let Some(pf_hint) = self.recompute_prefetch(room_id, now, force_prefetch_index) {
@@ -959,6 +984,7 @@ impl VrcRoomInner {
                 title: track.title.clone(),
                 artist: track.artist.clone(),
                 pic_url: track.pic_url.clone(),
+                duration_ms: track.duration_ms,
                 updated_at: now,
             },
             &[cur_a, prev_a, old_pfa],
@@ -991,6 +1017,7 @@ impl VrcRoomInner {
             level,
             unblock: false,
             pic_url: track.pic_url,
+            duration_ms: track.duration_ms,
         })
     }
 

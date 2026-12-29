@@ -2,6 +2,7 @@ pub mod assets;
 pub mod auth;
 pub mod bili;
 pub mod config;
+pub mod danmaku;
 pub mod db;
 pub mod lyrics;
 pub mod ncm;

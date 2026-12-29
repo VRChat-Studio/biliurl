@@ -30,6 +30,9 @@ struct MockUpstreamState {
     bili_spi_calls: AtomicUsize,
     bili_fail_352_once: AtomicBool,
     bili_html5_fails: AtomicBool,
+    bili_danmaku_pb_fails: AtomicBool,
+    bili_danmaku_seg_calls: AtomicUsize,
+    bili_danmaku_xml_calls: AtomicUsize,
     primary_lyrics_down: AtomicBool,
     lyric_new_down: AtomicBool,
     cover_mode: AtomicUsize, // 0 = valid jpeg, 1 = 500 error, 2 = 200 text/html
@@ -605,6 +608,66 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
             "/bili-api/x/player/pagelist",
             get(|| async {
                 Json(json!({"code": 0, "data": [{"cid": 999888}]}))
+            }),
+        )
+        .route(
+            "/bili-api/x/v2/dm/web/seg.so",
+            get(|State(m): State<Arc<MockUpstreamState>>, Query(q): Query<BTreeMap<String, String>>| async move {
+                m.bili_danmaku_seg_calls.fetch_add(1, Ordering::SeqCst);
+                if m.bili_danmaku_pb_fails.load(Ordering::SeqCst) {
+                    return (StatusCode::BAD_GATEWAY, Vec::<u8>::new()).into_response();
+                }
+                let seg_idx = q
+                    .get("segment_index")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(1);
+                if seg_idx > 1 {
+                    return (StatusCode::OK, Vec::<u8>::new()).into_response();
+                }
+                fn put_varint(mut v: u64, out: &mut Vec<u8>) {
+                    loop {
+                        let mut b = (v & 0x7F) as u8;
+                        v >>= 7;
+                        if v != 0 {
+                            b |= 0x80;
+                        }
+                        out.push(b);
+                        if v == 0 {
+                            break;
+                        }
+                    }
+                }
+                fn mk_elem(ms: u32, mode: u64, sz: u64, color: u32, text: &str, weight: u64) -> Vec<u8> {
+                    let mut e = Vec::new();
+                    put_varint(2 << 3, &mut e); put_varint(ms as u64, &mut e);
+                    put_varint(3 << 3, &mut e); put_varint(mode, &mut e);
+                    put_varint(4 << 3, &mut e); put_varint(sz, &mut e);
+                    put_varint(5 << 3, &mut e); put_varint(color as u64, &mut e);
+                    put_varint((7 << 3) | 2, &mut e); put_varint(text.len() as u64, &mut e);
+                    e.extend_from_slice(text.as_bytes());
+                    put_varint(9 << 3, &mut e); put_varint(weight, &mut e);
+                    let mut wrap = Vec::new();
+                    put_varint((1 << 3) | 2, &mut wrap);
+                    put_varint(e.len() as u64, &mut wrap);
+                    wrap.extend_from_slice(&e);
+                    wrap
+                }
+                let mut body = Vec::new();
+                body.extend_from_slice(&mk_elem(1500, 1, 25, 0xFFFFFF, "高能预警", 9));
+                body.extend_from_slice(&mk_elem(3200, 5, 25, 0xFF6699, "顶部粉色弹幕", 8));
+                body.extend_from_slice(&mk_elem(4800, 4, 25, 0x66CCFF, "底部蓝字", 7));
+                (StatusCode::OK, body).into_response()
+            }),
+        )
+        .route(
+            "/bili-api/x/v1/dm/list.so",
+            get(|State(m): State<Arc<MockUpstreamState>>| async move {
+                m.bili_danmaku_xml_calls.fetch_add(1, Ordering::SeqCst);
+                let xml = r#"<?xml version="1.0" encoding="UTF-8"?><i><d p="2.5,1,25,16777215,1700000000,0,abc,1,8">XML兜底弹幕 &amp; 测试</d><d p="6.0,4,25,16711680,1700000000,0,def,2,9">底部XML</d></i>"#;
+                let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                std::io::Write::write_all(&mut enc, xml.as_bytes()).unwrap();
+                let compressed = enc.finish().unwrap();
+                (StatusCode::OK, compressed).into_response()
             }),
         )
         .route(
@@ -3676,5 +3739,150 @@ async fn test_vrc_relative_jump_plus_minus_six() {
     .await;
     assert_eq!(snap_bad["ok"], json!(false));
     assert_eq!(snap_bad["error"], json!("invalid_action"));
+}
+
+#[tokio::test]
+async fn test_27_bili_danmaku_protobuf_xml_fallback_and_vrc_reused_endpoints() {
+    let env = TestEnv::new().await;
+
+    // 1. Direct /api/bili/danmaku uses Protobuf seg.so primary source and caches by cid
+    let r_api = env
+        .send(
+            Request::get("/api/bili/danmaku?bvid=BV1xx411c7mD")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_api.status(), StatusCode::OK);
+    let j_api = resp_json(r_api).await;
+    assert_eq!(j_api["ok"], json!(true));
+    assert_eq!(j_api["source_format"], json!("protobuf"));
+    assert_eq!(j_api["count"], json!(3));
+    let tsv = j_api["tsv"].as_str().unwrap();
+    assert!(tsv.contains("1500\t1\t25\tFFFFFF\t高能预警"));
+    assert!(tsv.contains("3200\t5\t25\tFF6699\t顶部粉色弹幕"));
+    assert!(tsv.contains("4800\t4\t25\t66CCFF\t底部蓝字"));
+    let seg_calls_after_first = env.mock.bili_danmaku_seg_calls.load(Ordering::SeqCst);
+    assert!(seg_calls_after_first >= 1);
+
+    // 2. Reused /lyric?bvid=... hits cache (no extra seg.so calls) and returns danmaku TSV + items
+    let r_lyric = env
+        .send(
+            Request::get("/lyric?bvid=BV1xx411c7mD")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_lyric.status(), StatusCode::OK);
+    let j_lyric = resp_json(r_lyric).await;
+    assert_eq!(j_lyric["code"], json!(200));
+    assert_eq!(j_lyric["source"], json!("bili"));
+    assert_eq!(j_lyric["danmakuCount"], json!(3));
+    assert!(j_lyric["danmaku"].as_str().unwrap().contains("高能预警"));
+    assert_eq!(
+        env.mock.bili_danmaku_seg_calls.load(Ordering::SeqCst),
+        seg_calls_after_first,
+        "cached cid should not refetch seg.so"
+    );
+
+    // 3. Reused /play/vrc?bvid=...: UnityPlayer UA gets 200 JSON danmaku, AVPro UA keeps 302 redirect
+    let r_vrc_str = env
+        .send(
+            Request::get("/play/vrc?bvid=BV1xx411c7mD")
+                .header(header::USER_AGENT, "UnityPlayer/2022.3.22f1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_vrc_str.status(), StatusCode::OK);
+    let j_vrc_str = resp_json(r_vrc_str).await;
+    assert_eq!(j_vrc_str["isVideo"], json!(true));
+    assert_eq!(j_vrc_str["source"], json!("bili"));
+    assert_eq!(j_vrc_str["danmakuCount"], json!(3));
+    assert!(j_vrc_str["danmaku"].as_str().unwrap().contains("顶部粉色弹幕"));
+
+    let r_vrc_player = env
+        .send(
+            Request::get("/play/vrc?bvid=BV1xx411c7mD")
+                .header(header::USER_AGENT, "AVProVideo/2.8")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_vrc_player.status(), StatusCode::FOUND);
+
+    // 4. VRC Room mode: room claim snapshot delivers inlineDanmaku, and /vrc/g/s/{slot} JSON also includes danmaku
+    let r_create = env
+        .send(
+            Request::post("/api/vrc/rooms")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await;
+    let room_code = resp_json(r_create).await["room"]["room_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let add_body = json!({
+        "mode": "play_now",
+        "items": [{
+            "source": "bili",
+            "bvid": "BV1multiP123",
+            "bili_cid": 555002,
+            "bili_page": 2,
+            "title": "多P演示视频 P2",
+            "artist": "UP测试",
+            "duration_ms": 180000
+        }]
+    });
+    let r_add = env
+        .send(
+            Request::post(format!("/api/vrc/rooms/{room_code}/queue/add"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(add_body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_add.status(), StatusCode::OK);
+
+    // Force Protobuf seg.so failure for cid=555002 to verify automatic XML list.so fallback!
+    env.mock.bili_danmaku_pb_fails.store(true, Ordering::SeqCst);
+
+    let r_join = env
+        .send(
+            Request::get(format!("/vrc/r/{room_code}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_join.status(), StatusCode::OK);
+    let snap = resp_json(r_join).await;
+    assert_eq!(snap["currentMediaType"], json!("video"));
+    assert_eq!(snap["currentSource"], json!("bili"));
+    assert!(snap["inlineLyrics"].is_null());
+    assert_eq!(snap["inlineDanmaku"]["danmakuFormat"], json!("xml"));
+    assert_eq!(snap["inlineDanmaku"]["danmakuCount"], json!(2));
+    assert!(snap["inlineDanmaku"]["danmaku"]
+        .as_str()
+        .unwrap()
+        .contains("2500\t1\t25\tFFFFFF\tXML兜底弹幕 & 测试"));
+    assert!(env.mock.bili_danmaku_xml_calls.load(Ordering::SeqCst) >= 1);
+
+    let audio_slot = snap["audioSlot"].as_i64().unwrap();
+    let r_slot_json = env
+        .send(
+            Request::get(format!("/vrc/g/s/{audio_slot}"))
+                .header(header::USER_AGENT, "UnityPlayer/2022.3.22f1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r_slot_json.status(), StatusCode::OK);
+    let j_slot = resp_json(r_slot_json).await;
+    assert_eq!(j_slot["danmakuFormat"], json!("xml"));
+    assert_eq!(j_slot["danmakuCount"], json!(2));
+    assert!(j_slot["danmaku"].as_str().unwrap().contains("底部XML"));
 }
 

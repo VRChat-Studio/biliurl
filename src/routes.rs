@@ -23,6 +23,7 @@ use crate::auth::{
 };
 use crate::bili::{BiliError, BiliResolvedStream, BiliTarget, BiliVideoInfo, BILI_MODERN_USER_AGENT};
 use crate::config::{is_valid_audio_level, is_valid_gpu_device, ALLOWED_AUDIO_LEVELS};
+use crate::danmaku::{fetch_danmaku_cached, CachedDanmaku};
 use crate::lyrics::{fetch_lyrics_for_vrc, fetch_lyrics_payload};
 use crate::ncm::extract_song_id_from_url;
 use crate::state::{AppState, AudioRemuxCache};
@@ -117,6 +118,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Public Bilibili Search & Video Info routes
         .route("/api/bili/search", get(api_bili_search))
         .route("/api/bili/info", get(api_bili_info))
+        .route("/api/bili/danmaku", get(api_bili_danmaku))
         // Public VRC 4-Digit Room + 256 Hidden Comm Slots + 4,096 Global Media Pool routes
         .route("/vrc/r/{room_id}", get(vrc_claim_room))
         .route("/vrc/s/{slot}/p/{phase}", get(vrc_poll_slot))
@@ -1329,6 +1331,8 @@ struct PlayVrcQuery {
     bvid: Option<String>,
     #[serde(default = "flex_serde::default_qn")]
     qn: i32,
+    #[serde(default, deserialize_with = "flex_serde::de_bool_false")]
+    danmaku: bool,
 }
 
 async fn play_vrc_main(
@@ -1360,6 +1364,86 @@ async fn play_vrc_main(
             return error_detail(StatusCode::BAD_REQUEST, "无效的 B站 BV 号或链接");
         };
         state.ip_sessions.clear(&client_ip);
+
+        // Reuse /play/vrc as the danmaku/metadata JSON endpoint for VRChat VRCStringDownloader
+        // (User-Agent: UnityPlayer/...), Accept: application/json, or explicit ?danmaku=1.
+        // Media players (AVPro/UnityVideo/VLC/HEAD/Range) and plain direct links keep 302 redirect.
+        if q.danmaku || is_vrc_string_downloader_request(&method, headers) {
+            let cookies = state.bili_cookies.load_cookie(true);
+            let info_res = state
+                .bili_client
+                .get_video_info(&target, cookies.as_ref())
+                .await;
+
+            let (resolved_bvid, resolved_cid, title, artist, duration_ms) = match info_res {
+                Ok(info) => {
+                    let selected_page = info
+                        .pages
+                        .iter()
+                        .find(|p| p.page == info.default_page)
+                        .or_else(|| info.pages.first());
+                    let cid = selected_page.map(|p| p.cid).unwrap_or(0);
+                    let dur = selected_page
+                        .map(|p| p.duration_ms)
+                        .filter(|&d| d > 0)
+                        .unwrap_or(info.duration_ms);
+                    let display_title = if info.pages.len() > 1 {
+                        if let Some(p) = selected_page {
+                            if !p.part.is_empty() && p.part != info.title {
+                                format!("{} - P{} {}", info.title, p.page, p.part)
+                            } else {
+                                info.title.clone()
+                            }
+                        } else {
+                            info.title.clone()
+                        }
+                    } else {
+                        info.title.clone()
+                    };
+                    (info.bvid, cid, display_title, info.artist, dur)
+                }
+                Err(_) => {
+                    let bvid = target.bvid.clone().unwrap_or_default();
+                    let cid = if !bvid.is_empty() {
+                        state
+                            .bili_client
+                            .get_cid(&bvid, cookies.as_ref())
+                            .await
+                            .ok()
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    (bvid.clone(), cid, bvid, "Bilibili".to_string(), 0)
+                }
+            };
+
+            let dm = resolve_bili_danmaku_for_vrc(&state, &resolved_bvid, resolved_cid, duration_ms)
+                .await;
+
+            return vrc_public_json(
+                StatusCode::OK,
+                json!({
+                    "mediaType": "video",
+                    "isVideo": true,
+                    "source": "bili",
+                    "bvid": resolved_bvid,
+                    "cid": dm.cid,
+                    "songName": title,
+                    "artist": artist,
+                    "danmaku": dm.tsv,
+                    "danmakuCount": dm.count,
+                    "danmakuFormat": dm.source_format,
+                    "lyric": "",
+                    "transLyric": "",
+                    "yrcLyric": "",
+                    "ytlrcLyric": "",
+                    "romaLyric": "",
+                }),
+                true,
+            );
+        }
 
         let cookies = state.bili_cookies.load_cookie(true);
         let play_res = if let (Some(ref bvid), 1) = (&target.bvid, target.page) {
@@ -1623,6 +1707,59 @@ fn is_vrc_player_request(method: &Method, headers: &HeaderMap) -> bool {
         && !accept.contains("application/json");
     let is_player_ua = PLAYER_UA_KEYWORDS.iter().any(|kw| user_agent.contains(kw));
     *method == Method::HEAD || has_range || is_media_accept || is_player_ua
+}
+
+/// Detect VRChat `VRCStringDownloader` (`User-Agent: UnityPlayer/...`) or explicit JSON metadata
+/// requests so `/play/vrc?bvid=...` can return danmaku JSON while preserving 302 redirects for
+/// video players, browsers, and legacy plain requests.
+fn is_vrc_string_downloader_request(method: &Method, headers: &HeaderMap) -> bool {
+    if *method != Method::GET || is_vrc_player_request(method, headers) {
+        return false;
+    }
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    user_agent.contains("unityplayer")
+        || (accept.contains("application/json") && !accept.contains("text/html"))
+}
+
+/// Resolve cached Bilibili danmaku for a `(bvid, cid)` pair, resolving `cid` lazily if `cid <= 0`.
+async fn resolve_bili_danmaku_for_vrc(
+    state: &AppState,
+    bvid: &str,
+    cid: i64,
+    duration_ms: i64,
+) -> CachedDanmaku {
+    let cookies = state.bili_cookies.load_cookie(true);
+    let resolved_cid = if cid > 0 {
+        cid
+    } else if !bvid.trim().is_empty() {
+        state
+            .bili_client
+            .get_cid(bvid.trim(), cookies.as_ref())
+            .await
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    fetch_danmaku_cached(
+        &state.danmaku_cache,
+        &state.bili_client,
+        resolved_cid,
+        duration_ms,
+        cookies.as_ref(),
+    )
+    .await
 }
 
 /// Fetch 512x512 album cover bytes with 30 MB RAM LRU caching and per-`song_id` single-flight
@@ -2408,18 +2545,217 @@ async fn stream_audio_proxy(
 }
 
 #[derive(Deserialize)]
+struct BiliDanmakuQuery {
+    q: Option<String>,
+    bvid: Option<String>,
+    cid: Option<i64>,
+    #[serde(default)]
+    page: Option<i32>,
+}
+
+async fn api_bili_danmaku(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<BiliDanmakuQuery>,
+) -> Response {
+    let raw_target = query
+        .bvid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+
+    if raw_target.is_none() && query.cid.unwrap_or(0) <= 0 {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "detail": "请提供 bvid、q 或 cid 参数"}),
+        );
+    }
+
+    let cookies = state.bili_cookies.load_cookie(true);
+    let mut bvid = String::new();
+    let mut cid = query.cid.unwrap_or(0);
+    let mut title = String::new();
+    let mut artist = String::new();
+    let mut duration_ms = 0i64;
+
+    if let Some(raw) = raw_target {
+        let (_, target_opt) = state.bili_client.detect_bili_target(Some(raw)).await;
+        let Some(mut target) = target_opt else {
+            return json_resp(
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "detail": "无效的 B站 BV/AV 号或视频链接"}),
+            );
+        };
+        if let Some(p) = query.page.filter(|&p| p >= 1) {
+            target.page = p;
+        }
+        match state
+            .bili_client
+            .get_video_info(&target, cookies.as_ref())
+            .await
+        {
+            Ok(info) => {
+                bvid = info.bvid.clone();
+                title = info.title.clone();
+                artist = info.artist.clone();
+                let selected = info
+                    .pages
+                    .iter()
+                    .find(|p| p.page == info.default_page)
+                    .or_else(|| info.pages.first());
+                if cid <= 0 {
+                    cid = selected.map(|p| p.cid).unwrap_or(0);
+                }
+                duration_ms = selected
+                    .map(|p| p.duration_ms)
+                    .filter(|&d| d > 0)
+                    .unwrap_or(info.duration_ms);
+            }
+            Err(e) => {
+                if cid <= 0 {
+                    return json_resp(
+                        StatusCode::BAD_GATEWAY,
+                        json!({"ok": false, "detail": format!("获取视频信息失败: {e}")}),
+                    );
+                }
+                bvid = target.bvid.unwrap_or_default();
+            }
+        }
+    }
+
+    let dm = resolve_bili_danmaku_for_vrc(&state, &bvid, cid, duration_ms).await;
+    json_resp(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "bvid": bvid,
+            "cid": dm.cid,
+            "title": title,
+            "artist": artist,
+            "source_format": dm.source_format,
+            "total_raw": dm.total_raw,
+            "count": dm.count,
+            "tsv": dm.tsv,
+            "items": dm.items,
+        }),
+    )
+}
+
+#[derive(Deserialize)]
 struct LyricQuery {
-    id: i64,
+    id: Option<String>,
+    bvid: Option<String>,
+    cid: Option<i64>,
+    #[serde(default)]
+    page: Option<i32>,
 }
 
 async fn get_lyric(State(state): State<Arc<AppState>>, Query(q): Query<LyricQuery>) -> Response {
+    // Reuse /lyric as a Bilibili danmaku endpoint when `bvid`, `cid`, or a Bilibili URL/BV in `id` is supplied.
+    let raw_bili = q
+        .bvid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let bili_from_id = if raw_bili.is_none() {
+        if let Some(id_str) = q.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let (is_bili, target) = state.bili_client.detect_bili_target(Some(id_str)).await;
+            if is_bili {
+                Some(target)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if raw_bili.is_some() || bili_from_id.is_some() || q.cid.unwrap_or(0) > 0 {
+        let cookies = state.bili_cookies.load_cookie(true);
+        let target_opt = if let Some(raw) = raw_bili {
+            state.bili_client.detect_bili_target(Some(&raw)).await.1
+        } else {
+            bili_from_id.flatten()
+        };
+
+        let mut bvid = String::new();
+        let mut cid = q.cid.unwrap_or(0);
+        let mut title = String::new();
+        let mut artist = String::new();
+        let mut duration_ms = 0i64;
+
+        if let Some(mut target) = target_opt {
+            if let Some(p) = q.page.filter(|&p| p >= 1) {
+                target.page = p;
+            }
+            if let Ok(info) = state
+                .bili_client
+                .get_video_info(&target, cookies.as_ref())
+                .await
+            {
+                bvid = info.bvid.clone();
+                title = info.title.clone();
+                artist = info.artist.clone();
+                let selected = info
+                    .pages
+                    .iter()
+                    .find(|p| p.page == info.default_page)
+                    .or_else(|| info.pages.first());
+                if cid <= 0 {
+                    cid = selected.map(|p| p.cid).unwrap_or(0);
+                }
+                duration_ms = selected
+                    .map(|p| p.duration_ms)
+                    .filter(|&d| d > 0)
+                    .unwrap_or(info.duration_ms);
+            } else if let Some(bv) = target.bvid {
+                bvid = bv;
+            }
+        } else if cid <= 0 {
+            return error_detail(StatusCode::BAD_REQUEST, "无效的 B站 BV 号或链接");
+        }
+
+        let dm = resolve_bili_danmaku_for_vrc(&state, &bvid, cid, duration_ms).await;
+        return json_resp(
+            StatusCode::OK,
+            json!({
+                "code": 200,
+                "mediaType": "video",
+                "isVideo": true,
+                "source": "bili",
+                "bvid": bvid,
+                "cid": dm.cid,
+                "songName": title,
+                "artist": artist,
+                "danmakuFormat": dm.source_format,
+                "totalRaw": dm.total_raw,
+                "danmakuCount": dm.count,
+                "danmaku": dm.tsv,
+                "items": dm.items,
+            }),
+        );
+    }
+
+    let Some(song_id) = q
+        .id
+        .as_deref()
+        .map(str::trim)
+        .and_then(|s| s.parse::<i64>().ok())
+    else {
+        return error_detail(StatusCode::BAD_REQUEST, "缺少有效的歌曲 id 或 B站 bvid/cid 参数");
+    };
+
     let (ok, data, error) = fetch_lyrics_payload(
         &state.http,
         &state.db,
         &state.config.lyrics_primary_url,
         state.ncm_client.api_base_url(),
         state.config.lyrics_retry_backoff_ms,
-        q.id,
+        song_id,
         2,
         10,
     )
@@ -3106,7 +3442,17 @@ fn spawn_prefetch_warmup(state: Arc<AppState>, hints: Vec<PrefetchHint>) {
                     }
                 };
 
-                tokio::join!(stream_fut, cover_fut);
+                let st_dm = st.clone();
+                let dm_bvid = hint.bvid.clone();
+                let dm_cid = hint.bili_cid;
+                let dm_dur = hint.duration_ms;
+                let dm_fut = async move {
+                    if dm_cid > 0 || !dm_bvid.is_empty() {
+                        let _ = resolve_bili_danmaku_for_vrc(&st_dm, &dm_bvid, dm_cid, dm_dur).await;
+                    }
+                };
+
+                tokio::join!(stream_fut, cover_fut, dm_fut);
                 return;
             }
 
@@ -3187,6 +3533,27 @@ fn spawn_prefetch_warmup(state: Arc<AppState>, hints: Vec<PrefetchHint>) {
 }
 
 async fn build_vrc_snapshot_response(state: &AppState, snap: VrcRoomSnapshot) -> Response {
+    let inline_danmaku = if snap.include_lyrics && snap.current_source == "bili" {
+        let dm = resolve_bili_danmaku_for_vrc(
+            state,
+            &snap.current_bvid,
+            snap.current_bili_cid,
+            snap.current_duration_sec.saturating_mul(1000),
+        )
+        .await;
+        json!({
+            "bvid": snap.current_bvid,
+            "cid": dm.cid,
+            "songName": snap.current_title,
+            "artist": snap.current_artist,
+            "danmaku": dm.tsv,
+            "danmakuCount": dm.count,
+            "danmakuFormat": dm.source_format,
+        })
+    } else {
+        Value::Null
+    };
+
     let inline_lyrics = if !snap.include_lyrics || snap.current_media_type == "video" {
         Value::Null
     } else if snap.current_song_id > 0 {
@@ -3234,6 +3601,8 @@ async fn build_vrc_snapshot_response(state: &AppState, snap: VrcRoomSnapshot) ->
             "rev": snap.rev,
             "playMode": snap.play_mode,
             "currentIndex": snap.current_index,
+            "currentSource": snap.current_source,
+            "currentBvid": snap.current_bvid,
             "currentMediaType": snap.current_media_type,
             "prefetchMediaType": snap.prefetch_media_type,
             "audioSlot": snap.audio_slot,
@@ -3246,6 +3615,7 @@ async fn build_vrc_snapshot_response(state: &AppState, snap: VrcRoomSnapshot) ->
             "currentArtist": snap.current_artist,
             "currentDurationSec": snap.current_duration_sec,
             "inlineLyrics": inline_lyrics,
+            "inlineDanmaku": inline_danmaku,
             "queue": snap.queue,
         }),
         false,
@@ -3639,7 +4009,9 @@ async fn vrc_global_audio_slot(
             }
         }
 
-        // Udon / JSON request for Bilibili video slot
+        // Udon / JSON request for Bilibili video slot (reuses lyrics slot URL for danmaku)
+        let dm = resolve_bili_danmaku_for_vrc(&state, &entry.bvid, entry.bili_cid, entry.duration_ms)
+            .await;
         return vrc_public_json(
             StatusCode::OK,
             json!({
@@ -3647,8 +4019,12 @@ async fn vrc_global_audio_slot(
                 "isVideo": true,
                 "source": "bili",
                 "bvid": entry.bvid,
+                "cid": dm.cid,
                 "songName": entry.title,
                 "artist": entry.artist,
+                "danmaku": dm.tsv,
+                "danmakuCount": dm.count,
+                "danmakuFormat": dm.source_format,
                 "lyric": "",
                 "transLyric": "",
                 "yrcLyric": "",

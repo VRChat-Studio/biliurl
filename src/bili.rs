@@ -320,6 +320,25 @@ impl BiliClient {
         }
     }
 
+    pub fn api_base_url(&self) -> &str {
+        &self.api_base_url
+    }
+
+    pub fn http_client(&self) -> &Client {
+        &self.http
+    }
+
+    /// Build request headers with Referer, User-Agent, and merged buvid/user cookies for danmaku endpoints.
+    pub async fn build_danmaku_headers(
+        &self,
+        cookies: Option<&HashMap<String, String>>,
+    ) -> HeaderMap {
+        let merged = self.ensure_buvid_cookies(cookies).await;
+        let mut headers = Self::default_headers(Some(&merged));
+        headers.insert("Accept", HeaderValue::from_static("*/*"));
+        headers
+    }
+
     fn default_headers(cookies: Option<&HashMap<String, String>>) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(

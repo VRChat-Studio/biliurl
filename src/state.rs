@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::auth::{now_unix_secs, AccessPasswordManager, InMemoryRateLimiter};
 use crate::bili::{BiliClient, BiliCookieStore, BiliResolvedStream};
 use crate::config::AppConfig;
+use crate::danmaku::DanmakuCache;
 use crate::db::DatabaseManager;
 use crate::ncm::{CookieStore, NcmClient};
 use crate::video::VideoGenerator;
@@ -823,6 +824,7 @@ pub struct AppState {
     pub bili_streams: BiliStreamCache,
     pub audio_remux: AudioRemuxCache,
     pub cover_cache: CoverCache,
+    pub danmaku_cache: DanmakuCache,
     pub vrc_rooms: Arc<crate::vrc_room::VrcRoomManager>,
     pub video_gen: VideoGenerator,
 }
@@ -884,6 +886,7 @@ impl AppState {
             bili_streams: BiliStreamCache::new(),
             audio_remux,
             cover_cache: CoverCache::new(),
+            danmaku_cache: DanmakuCache::new(),
             vrc_rooms,
             video_gen,
         }))
