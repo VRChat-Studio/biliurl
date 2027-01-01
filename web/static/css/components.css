@@ -758,10 +758,10 @@ details[open] > summary .icon,
 }
 .toast__body, .toast__message, #statusText { overflow-wrap: anywhere; white-space: normal; }
 .toast__icon { color: var(--toast-accent); }
-.toast:is([data-tone="error"], [data-state="error"]) { --toast-accent: var(--md-sys-color-error-container); }
-.toast:is([data-tone="success"], [data-state="success"]) { --toast-accent: var(--md-sys-color-success-container); }
-.toast:is([data-tone="warning"], [data-state="warning"]) { --toast-accent: var(--md-sys-color-warning-container); }
-.toast:is([data-tone], [data-state]) .toast__header { color: var(--toast-accent); }
+.toast:is([data-tone="error"], [data-state="error"]) { --toast-accent: var(--md-sys-color-error); }
+.toast:is([data-tone="success"], [data-state="success"]) { --toast-accent: var(--md-sys-color-success); }
+.toast:is([data-tone="warning"], [data-state="warning"]) { --toast-accent: var(--md-sys-color-warning); }
+.toast:is([data-tone], [data-state]) .toast__header { color: var(--md-sys-color-inverse-on-surface); }
 .toast__progress, .status-progress-track {
     display: block;
     inline-size: 100%;
