@@ -760,6 +760,41 @@ impl VrcRoomInner {
             .retain(|_, ts| (now - *ts) < ROOM_COOLDOWN_SECS);
     }
 
+    fn set_audio_level_locked(
+        &mut self,
+        db: &DatabaseManager,
+        room_id: u16,
+        audio_level: &str,
+        now: f64,
+    ) -> Result<(WebRoomState, Vec<PrefetchHint>), VrcRoomError> {
+        let room = self
+            .rooms
+            .get_mut(&room_id)
+            .ok_or(VrcRoomError::RoomNotFound)?;
+        if room.audio_level == audio_level {
+            return Ok((room.to_web_state(now), Vec::new()));
+        }
+
+        room.audio_level = audio_level.to_owned();
+        // Changing quality must preserve the duplicate-end guard for the same song.
+        let just_ended = room.last_end_rev == Some(room.rev);
+        room.rev += 1;
+        if just_ended {
+            room.last_end_rev = Some(room.rev);
+        }
+
+        // Rebuild both streams without drawing a new shuffle target.
+        let hints = if room.current_index >= 0 {
+            let next = usize::try_from(room.prefetch_index).ok();
+            self.assign_current_and_prefetch(room_id, now, next)
+        } else {
+            Vec::new()
+        };
+        let room = &self.rooms[&room_id];
+        room.persist(db, now);
+        Ok((room.to_web_state(now), hints))
+    }
+
     /// Assign brand-new `audio_slot` & `cover_slot` for the room's `current_index`
     /// (moving old current slots to `prev_*`), then compute and allocate prefetch slots.
     fn assign_current_and_prefetch(
@@ -1631,29 +1666,10 @@ impl VrcRoomManager {
         if let Some(ref u) = norm_user {
             if let Some(&existing_id) = inner.username_map.get(u) {
                 if !force_new && inner.rooms.contains_key(&existing_id) {
-                    let mut hints = Vec::new();
-                    let level_changed = {
-                        let room = inner.rooms.get_mut(&existing_id).unwrap();
-                        if let Some(lvl) = audio_level {
-                            if room.audio_level != lvl {
-                                room.audio_level = lvl.to_string();
-                                room.rev += 1;
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
-                    };
-                    if level_changed {
-                        hints = inner.assign_current_and_prefetch(existing_id, now, None);
-                        if let Some(room) = inner.rooms.get(&existing_id) {
-                            room.persist(db, now);
-                        }
+                    if let Some(level) = audio_level {
+                        return inner.set_audio_level_locked(db, existing_id, level, now);
                     }
-                    let web = inner.rooms.get(&existing_id).unwrap().to_web_state(now);
-                    return Ok((web, hints));
+                    return Ok((inner.rooms[&existing_id].to_web_state(now), Vec::new()));
                 } else {
                     inner.release_room_locked(db, existing_id, now);
                 }
@@ -1785,6 +1801,18 @@ impl VrcRoomManager {
         room.claim_open_until = now + CLAIM_WINDOW_SECS;
         room.persist(db, now);
         Ok(room.to_web_state(now))
+    }
+
+    pub fn set_audio_level(
+        &self,
+        db: &DatabaseManager,
+        room_id: u16,
+        audio_level: &str,
+    ) -> Result<(WebRoomState, Vec<PrefetchHint>), VrcRoomError> {
+        let now = now_unix_secs();
+        let mut inner = self.inner.lock().expect("vrc room lock poisoned");
+        inner.reap_expired_locked(db, now);
+        inner.set_audio_level_locked(db, room_id, audio_level, now)
     }
 
     pub fn bind_user(
@@ -2426,5 +2454,67 @@ impl VrcRoomManager {
             cover_pool_total: COVER_POOL_SIZE,
             cover_pool_pinned: cover_pinned,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_level_preserves_shuffle_target_and_end_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DatabaseManager::new(dir.path().join("rooms.db")).unwrap();
+        let rooms = VrcRoomManager::new(&db);
+        let (room, _) = rooms.create_room(&db, Some("alice"), false, None).unwrap();
+        let id = room.room_id;
+        let (empty, hints) = rooms.set_audio_level(&db, id, "higher").unwrap();
+        assert!(hints.is_empty());
+        assert_eq!(empty.audio_slot, -1);
+        assert_eq!(empty.rev, room.rev + 1);
+
+        let tracks = (1..=4)
+            .map(|song_id| {
+                serde_json::from_value(serde_json::json!({
+                    "song_id": song_id, "title": "Track", "artist": "Artist"
+                }))
+                .unwrap()
+            })
+            .collect();
+        rooms.add_tracks(&db, id, AddMode::Append, tracks).unwrap();
+        rooms
+            .control_room(&db, id, "set_mode", Some(PLAY_MODE_SHUFFLE))
+            .unwrap();
+        let (before, _) = rooms
+            .action_slot_vrc(&db, room.comm_slot, VrcAction::End)
+            .unwrap();
+        let (after, hints) = rooms.set_audio_level(&db, id, "lossless").unwrap();
+        assert_eq!(after.rev, before.rev + 1);
+        assert_eq!(after.current_index, before.current_index);
+        assert_eq!(after.prefetch_index, before.prefetch_index);
+        assert_ne!(after.audio_slot, before.audio_slot);
+        assert_eq!(hints.len(), 2);
+        assert!(hints.iter().all(|hint| hint.level == "lossless"));
+        let (same, hints) = rooms.set_audio_level(&db, id, "lossless").unwrap();
+        assert_eq!(same.rev, after.rev);
+        assert_eq!(same.audio_slot, after.audio_slot);
+        assert!(hints.is_empty());
+
+        let next_slot = {
+            let inner = rooms.inner.lock().unwrap();
+            let current = &inner.rooms[&id];
+            assert_eq!(current.last_end_rev, Some(after.rev));
+            current.prefetch_audio_slot
+        };
+        assert_ne!(next_slot, before.prefetch_audio_slot);
+        for slot in [after.audio_slot, next_slot] {
+            assert_eq!(
+                rooms.get_audio_slot(slot as usize).unwrap().level,
+                "lossless"
+            );
+        }
+        let restored = VrcRoomManager::new(&db).get_room_web(&db, id).unwrap();
+        assert_eq!(restored.rev, after.rev);
+        assert_eq!(restored.audio_level, "lossless");
     }
 }

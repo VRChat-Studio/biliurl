@@ -2611,6 +2611,80 @@ async fn queue_post(env: &TestEnv, path: &str, body: Value) -> Value {
     data
 }
 
+#[tokio::test]
+async fn test_vrc_room_audio_level_hot_switch() {
+    let env = TestEnv::new().await;
+    let created = queue_post(&env, "/api/vrc/rooms", json!({"username": "alice"})).await;
+    let code = created["room"]["room_code"].as_str().unwrap();
+    let base = format!("/api/vrc/rooms/{code}");
+    let path = format!("{base}/audio_level");
+    let added = queue_post(
+        &env,
+        &format!("{base}/queue/add"),
+        json!({"mode": "append", "items": [
+            {"song_id": 123456, "title": "First"},
+            {"song_id": 777888, "title": "Next"}
+        ]}),
+    )
+    .await;
+    let before = &added["room"];
+    assert_eq!(before["audio_level"], "standard");
+    let (status, claimed) = api_get_json(&env, "", &format!("/vrc/r/{code}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(claimed["ok"], true);
+
+    let changed = queue_post(&env, &path, json!({"audio_level": "lossless"})).await;
+    let room = &changed["room"];
+    assert_eq!(room["audio_level"], "lossless");
+    assert_eq!(room["rev"], before["rev"].as_u64().unwrap() + 1);
+    assert_eq!(room["claimed"], true);
+    for key in [
+        "room_id",
+        "session_id",
+        "comm_slot",
+        "current_index",
+        "prefetch_index",
+        "queue",
+    ] {
+        assert_eq!(room[key], before[key], "{key}");
+    }
+    assert_ne!(room["audio_slot"], before["audio_slot"]);
+    let comm = room["comm_slot"].as_u64().unwrap();
+    let (status, poll) = api_get_json(&env, "", &format!("/vrc/s/{comm}/p/0")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(poll["rev"], room["rev"]);
+    assert_eq!(poll["audioSlot"], room["audio_slot"]);
+    assert_ne!(poll["prefetchAudioSlot"], claimed["prefetchAudioSlot"]);
+    for key in ["audioSlot", "prefetchAudioSlot"] {
+        let slot = poll[key].as_u64().unwrap() as usize;
+        assert_eq!(
+            env.state.vrc_rooms.get_audio_slot(slot).unwrap().level,
+            "lossless"
+        );
+    }
+
+    let same = queue_post(&env, &path, json!({"audio_level": "lossless"})).await;
+    for key in ["audio_level", "rev", "audio_slot", "cover_slot"] {
+        assert_eq!(same["room"][key], room[key], "{key}");
+    }
+    for invalid in [json!({"audio_level": "unknown"}), json!({})] {
+        let (status, _) = api_post_json(&env, "", &path, invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, current) = api_get_json(&env, "", &base).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(current["room"]["audio_level"], "lossless");
+    assert_eq!(current["room"]["rev"], room["rev"]);
+
+    let deleted = env
+        .send(Request::delete(&base).body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let (status, missing) = api_post_json(&env, "", &path, json!({"audio_level": "higher"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["error"], "room_not_found");
+}
+
 fn assert_queue_result(data: &Value, requested: usize, accepted: usize, evicted: usize, outcome: &str) {
     assert_eq!(
         data["queue_result"],

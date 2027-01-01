@@ -146,6 +146,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(api_vrc_bind_user),
         )
         .route(
+            "/api/vrc/rooms/{room_id}/audio_level",
+            post(api_vrc_set_audio_level),
+        )
+        .route(
             "/api/vrc/rooms/{room_id}/queue/add",
             post(api_vrc_queue_add),
         )
@@ -4574,6 +4578,45 @@ async fn api_vrc_bind_user(
         Ok((room, hints)) => {
             if !hints.is_empty() {
                 spawn_prefetch_warmup(state.clone(), hints);
+            }
+            json_resp(StatusCode::OK, json!({"ok": true, "room": room}))
+        }
+        Err(e) => map_vrc_api_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetAudioLevelBody {
+    audio_level: String,
+}
+
+async fn api_vrc_set_audio_level(
+    State(state): State<Arc<AppState>>,
+    AxumPath(room_id_raw): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let Some(room_id) = VrcRoomManager::parse_room_id(&room_id_raw) else {
+        return error_detail(StatusCode::BAD_REQUEST, "无效的房间号");
+    };
+    let bytes = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
+        Ok(b) => b,
+        Err(_) => return error_detail(StatusCode::BAD_REQUEST, "无效的请求体"),
+    };
+    let req: SetAudioLevelBody = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(_) => return error_detail(StatusCode::BAD_REQUEST, "无效的 JSON 请求体"),
+    };
+    if let Err(resp) = validate_level(&req.audio_level) {
+        return resp;
+    }
+
+    match state
+        .vrc_rooms
+        .set_audio_level(&state.db, room_id, &req.audio_level)
+    {
+        Ok((room, hints)) => {
+            if !hints.is_empty() {
+                spawn_prefetch_warmup(state, hints);
             }
             json_resp(StatusCode::OK, json!({"ok": true, "room": room}))
         }
