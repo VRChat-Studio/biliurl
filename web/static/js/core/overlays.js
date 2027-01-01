@@ -1,6 +1,34 @@
 import { element } from './dom.js';
-
 import { reducedMotion } from './motion.js';
+
+// Animate the whole dialog around its center. Slotted content moves with it.
+function dialogOpenAnimation() {
+    return {
+        dialog: [
+            [[{ transform: 'scale(0.88)' }, { transform: 'scale(1)' }],
+                { duration: 400, easing: 'cubic-bezier(0.05, 0.7, 0.1, 1)' }],
+            [[{ opacity: 0 }, { opacity: 1 }], { duration: 75, easing: 'linear' }]
+        ],
+        scrim: [
+            [[{ opacity: 0 }, { opacity: 0.32 }], { duration: 250, easing: 'linear' }]
+        ],
+        container: [], headline: [], content: [], actions: []
+    };
+}
+
+function dialogCloseAnimation() {
+    return {
+        dialog: [
+            [[{ transform: 'scale(1)' }, { transform: 'scale(0.92)' }],
+                { duration: 200, easing: 'cubic-bezier(0.3, 0, 0.8, 0.15)' }],
+            [[{ opacity: 1 }, { opacity: 0 }], { duration: 150, easing: 'linear', fill: 'forwards' }]
+        ],
+        scrim: [
+            [[{ opacity: 0.32 }, { opacity: 0 }], { duration: 150, easing: 'linear', fill: 'forwards' }]
+        ],
+        container: [], headline: [], content: [], actions: []
+    };
+}
 
 // Overlay primitives. Supplying a feature signal also closes its
 // overlays when the feature is unmounted, without touching other owners.
@@ -35,7 +63,7 @@ export function createOverlays({ root = document.body } = {}) {
             node.inert = true;
             // Keep the caller's abort handler live throughout the exit transition.
             node.addEventListener('transitionend', event => {
-                if (event.target === node && event.propertyName === 'opacity') finish(value);
+                if (event.target === node && event.propertyName === 'transform') finish(value);
             });
             timer = setTimeout(() => finish(value), 220);
         };
@@ -58,6 +86,8 @@ export function createOverlays({ root = document.body } = {}) {
     function confirm({ title, message, accept = '确认', cancel = '取消', tone, signal }) {
         if (signal?.aborted) return Promise.resolve(false);
         const dialog = make('md-dialog', 'dialog');
+        dialog.getOpenAnimation = dialogOpenAnimation;
+        dialog.getCloseAnimation = dialogCloseAnimation;
         const focus = doc.activeElement;
         return new Promise((resolve, reject) => {
             const heading = make('h2', 'dialog__title', title);

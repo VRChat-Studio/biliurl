@@ -77,14 +77,14 @@ function bindSearch({ form, store, bus, sourceRegistry, signal, reveal, listen }
     const clearButton = form.querySelector(action('search-clear'));
     const state = () => store.get('search');
     const patch = values => store.update('search', s => ({ ...s, ...values }));
-    let timer, controller, composing = false;
+    let idleTimer, controller, composing = false;
 
     function render(s) {
         form.setAttribute('aria-busy', String(s.state === 'loading'));
         clearButton.hidden = !input.value;
     }
     function cancel() {
-        clearTimeout(timer);
+        clearTimeout(idleTimer);
         controller?.abort();
     }
     function reset() {
@@ -122,19 +122,36 @@ function bindSearch({ form, store, bus, sourceRegistry, signal, reveal, listen }
             if (current()) patch({ state: 'error', error: error?.message || '搜索失败' });
         }
     }
-    function submit({ query: draft = input.value, page = 1 } = {}, debounce = false) {
+    function submit({ query: draft = input.value, page = 1 } = {}) {
         if (composing || typeof draft !== 'string' || !Number.isInteger(page) || page < 1) return;
-        reveal(false);
         if (input.value !== draft) input.value = draft;
         const query = draft.trim();
-        if (!query) return reset();
+        if (!query) {
+            clearTimeout(idleTimer);
+            if (state().state !== 'idle') {
+                reset();
+                reveal(false);
+            }
+            return;
+        }
         cancel();
+        reveal(false);
         const filter = query === state().query ? state().filter : 'all';
         const requestId = state().requestId + 1;
         store.update('search', { ...emptySearch(requestId), filter, query, page, state: 'loading' });
-        const run = () => resolve(query, page, requestId);
-        if (debounce) timer = setTimeout(run, 300);
-        else return run();
+        return resolve(query, page, requestId);
+    }
+    // Keep the draft in the input. Only a committed search replaces the current results.
+    function draftChanged(event) {
+        clearButton.hidden = !input.value;
+        clearTimeout(idleTimer);
+        if (composing || event.isComposing) return;
+        if (!input.value.trim()) return submit();
+        idleTimer = setTimeout(() => {
+            const { query, state: status } = state();
+            if (input.value.trim() === query && ['ready', 'empty', 'loading'].includes(status)) return;
+            submit();
+        }, 5000);
     }
     function focusSearch() {
         reveal(true);
@@ -147,13 +164,14 @@ function bindSearch({ form, store, bus, sourceRegistry, signal, reveal, listen }
         event.preventDefault();
         if (!composing) return submit();
     });
-    listen(input, 'compositionstart', () => { composing = true; cancel(); });
-    listen(input, 'compositionend', () => { composing = false; submit({}, true); });
-    listen(input, 'input', event => {
-        if (!composing && !event.isComposing) submit({}, true);
+    listen(input, 'compositionstart', () => {
+        composing = true;
+        clearTimeout(idleTimer);
     });
+    listen(input, 'compositionend', event => { composing = false; draftChanged(event); });
+    listen(input, 'input', draftChanged);
     listen(input, 'keydown', event => {
-        if (event.key === 'Enter' && event.isComposing) event.preventDefault();
+        if (event.key === 'Enter' && (composing || event.isComposing)) event.preventDefault();
     });
     listen(clearButton, 'click', clear);
     signal.addEventListener('abort', cancel, { once: true });
