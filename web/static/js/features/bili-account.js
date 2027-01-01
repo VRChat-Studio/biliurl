@@ -64,7 +64,7 @@ export function createFeature(ctx) {
 
     async function logout() {
         const confirmed = await overlays.dialog.confirm({
-            title: '退出哔哩哔哩', message: '确定退出服务端的哔哩哔哩账号吗？', accept: '退出', signal
+            tone: 'danger', title: '退出哔哩哔哩', message: '确定退出服务端的哔哩哔哩账号吗？', accept: '退出', signal
         });
         if (!confirmed || !active()) return;
         qr.close();

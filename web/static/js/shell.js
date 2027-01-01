@@ -92,7 +92,7 @@ export function createShell({ root, store, storage, api, overlays, roomSession, 
         const pos = song ? (room.current_index + 1) + '/' + room.queue.length : room.queue.length + ' 首';
         const source = song?.source === 'bili' || song?.bvid ? 'B站' : song?.source === 'ncm_mv' ? '网易云 MV' : '网易云';
         const title = song ? [source, song.title || song.bvid || '歌曲 ' + song.song_id, song.artist].filter(Boolean).join(' · ')
-            : '队列为空';
+            : room.queue.length ? '暂无播放' : '队列为空';
         const statusText = { connected: '已连接', offline: '已离线', waiting: '待连接', 'claim-expired': '认领过期' };
         const badge = find('[data-connection]');
         badge.dataset.connection = connection;
@@ -164,7 +164,7 @@ export function createShell({ root, store, storage, api, overlays, roomSession, 
         });
         const actions = {
             copy: () => roomSession.copyRoomCode(), return: () => setMode('room'),
-            stage: () => jumpToSection('stage'), next: () => queueCommands.control('next')
+            stage: () => jumpToSection('stage'), next: () => queueCommands.control('next', { signal })
         };
         for (const [action, run] of Object.entries(actions)) {
             listen(find('[data-action="' + action + '"]'), 'click', async () => {
@@ -236,6 +236,7 @@ export function createQrDisclosure(ctx, { label, lifetime, generate, check, stat
         section.inert = false;
         section.dataset.open = 'true';
         trigger.setAttribute('aria-expanded', 'true');
+        if (trigger.hasAttribute('data-method')) trigger.setAttribute('aria-pressed', 'true');
         paint('generating', '正在生成二维码…');
         let result;
         try {
@@ -305,5 +306,5 @@ export function createQrDisclosure(ctx, { label, lifetime, generate, check, stat
     ctx.listen(section.querySelector('[data-cancel]'), 'click', close);
     ctx.onDispose(invalidate);
     close();
-    return { start, close, toggle: () => section.inert ? start() : close() };
+    return { start, close, toggle: () => section.dataset.open === 'true' ? close() : start() };
 }

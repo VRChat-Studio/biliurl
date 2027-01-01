@@ -15,6 +15,7 @@ function connection(room) {
 export function createRoomSession({ api, store, bus, poller, storage, overlays }) {
     const owner = new AbortController();
     const { signal } = owner;
+    const scoped = caller => caller ? AbortSignal.any([signal, caller]) : signal;
     const state = () => store.get('room');
     const getSnapshot = () => state().snapshot;
     const preferences = () => store.get('preferences');
@@ -31,6 +32,9 @@ export function createRoomSession({ api, store, bus, poller, storage, overlays }
 
     function accept(room) {
         if (signal.aborted) return;
+        const latest = getSnapshot();
+        if (latest && latest.room_id === room.room_id && latest.session_id === room.session_id &&
+            room.rev < latest.rev) return;
         failures = 0;
         saved = null;
         if (getSnapshot()?.room_code !== room.room_code) storage.set(ROOM, room.room_code);
@@ -74,16 +78,18 @@ export function createRoomSession({ api, store, bus, poller, storage, overlays }
         const before = getSnapshot();
         const id = before?.room_code ?? saved;
         if (id == null || operation || queueWriting) return;
-        const token = generation;
+        // Restore and polling may overlap. Supersede old errors (including 404)
+        // as well as old successes, even before the first snapshot exists.
+        const token = ++generation;
         if (failures) update({ sync: 'retrying' });
         try {
             const { room } = await api.rooms.get(id, { signal: requestSignal });
             if (token !== generation || requestSignal.aborted) return;
-            if (before && before.session_id !== room.session_id) {
+            if (before && (before.room_id !== room.room_id || before.session_id !== room.session_id)) {
                 forget(true);
                 return;
             }
-            if (!before || room.rev >= before.rev) accept(room);
+            accept(room);
         } catch (error) {
             if (token !== generation || requestSignal.aborted) return;
             if (error.status === 404) {
@@ -146,8 +152,8 @@ export function createRoomSession({ api, store, bus, poller, storage, overlays }
         return level;
     }
 
-    function mutate(status, task, message, auto = false) {
-        if (signal.aborted) return Promise.resolve(null);
+    function mutate(status, task, message, auto = false, request = signal) {
+        if (request.aborted) return Promise.resolve(null);
         if (queueWriting || operation) {
             toast('房间正在更新，请稍后再试', 'warning');
             return Promise.resolve(null);
@@ -156,7 +162,11 @@ export function createRoomSession({ api, store, bus, poller, storage, overlays }
         const previous = state();
         const before = previous.snapshot;
         if (status) update({ status, sync: 'syncing', syncError: null });
-        operation = Promise.resolve().then(task).then(data => {
+        operation = Promise.resolve().then(() => {
+            request.throwIfAborted();
+            return task(request);
+        }).then(data => {
+            request.throwIfAborted();
             if (signal.aborted || token !== generation) return null;
             if (data.room) accept(data.room);
             else forget(false);
@@ -170,6 +180,7 @@ export function createRoomSession({ api, store, bus, poller, storage, overlays }
                 store.update('room', previous);
                 if (before || saved != null) refreshRoom();
             }
+            if (request.aborted) return null;
             if (auto) throw error;
             toast(error.message || '房间操作失败');
             return null;
@@ -177,90 +188,96 @@ export function createRoomSession({ api, store, bus, poller, storage, overlays }
         return operation;
     }
 
-    function create(opts = {}, auto = false) {
+    function create(opts = {}, auto = false, request = signal) {
+        if (request.aborted) return Promise.resolve(null);
         const username = (opts.username ?? preferences().username).trim();
         const audio_level = opts.audioLevel ?? opts.audio_level ?? preferences().audioLevel;
         const force_new = opts.forceNew ?? opts.force_new ?? false;
         if (!username) storage.remove(USER);
         else storage.set(USER, username);
         store.update('preferences', s => ({ ...s, username, audioLevel: audio_level }));
-        return mutate('creating', () => api.rooms.create({ username, audio_level, force_new }, { signal }),
-            room => '房间 ' + room.room_code + ' 已就绪', auto);
+        return mutate('creating', signal => api.rooms.create({ username, audio_level, force_new }, { signal }),
+            room => '房间 ' + room.room_code + ' 已就绪', auto, request);
     }
 
-    function createRoom(opts = {}) {
-        if ((opts.forceNew || opts.force_new) && getSnapshot()) return switchRoom();
-        return create(opts);
+    function createRoom(opts = {}, options = {}) {
+        if ((opts.forceNew || opts.force_new) && getSnapshot()) return switchRoom(options);
+        return create(opts, false, scoped(options.signal));
     }
 
-    async function joinRoom(roomCode) {
+    async function joinRoom(roomCode, options = {}) {
         const code = String(roomCode ?? '').replace(/\s+/g, '');
         if (!/^\d{1,4}$/.test(code)) {
             toast('请输入 1 至 4 位数字房间号');
             return null;
         }
-        return mutate('joining', () => api.rooms.get(code, { signal }), room => '已加入房间 ' + room.room_code);
+        return mutate('joining', signal => api.rooms.get(code, { signal }),
+            room => '已加入房间 ' + room.room_code, false, scoped(options.signal));
     }
 
-    async function ensureRoom() {
+    async function ensureRoom(options = {}) {
+        const request = scoped(options.signal);
         if (initializing) await initializing;
         if (operation) {
             const result = await operation;
             if (!result || !getSnapshot()) throw new Error('房间已变更，请重新点歌');
         }
-        if (signal.aborted) throw new Error('房间服务已停止');
+        request.throwIfAborted();
         const current = getSnapshot();
         if (current) return { room: current, autoCreated: false };
         if (saved != null) throw new Error('尚未恢复原房间，请先重试同步或手动建房');
-        const room = await create({}, true);
+        const room = await create({}, true, request);
         if (!room) throw new Error('无法创建房间');
         return { room, autoCreated: true };
     }
 
-    function reopenRoom() {
+    function reopenRoom(options = {}) {
         const room = getSnapshot();
         if (!room) return Promise.resolve(null);
-        return mutate(null, () => api.rooms.reopen(room.room_code, { signal }),
-            r => '房间 ' + r.room_code + ' 已重新开放认领');
+        return mutate(null, signal => api.rooms.reopen(room.room_code, { signal }),
+            r => '房间 ' + r.room_code + ' 已重新开放认领', false, scoped(options.signal));
     }
 
-    async function confirmRoom(room, title, message, accept) {
-        const ok = await overlays.dialog.confirm({ title, message, accept, signal });
+    async function confirmRoom(room, title, message, accept, signal) {
+        const ok = await overlays.dialog.confirm({ title, message, accept, signal, tone: 'danger' });
         const current = getSnapshot();
         return ok && !signal.aborted && current && current.session_id === room.session_id &&
             current.room_id === room.room_id && current.username === room.username;
     }
 
-    async function bindUser(username) {
+    async function bindUser(username, options = {}) {
+        const request = scoped(options.signal);
         const room = getSnapshot();
         const name = username.trim();
         if (!room || !name) return null;
         if (room.username === name) return room;
         if (!await confirmRoom(room, '绑定用户 ' + name,
-            '该用户的其他活动房间会被释放。若有已保存的非空队列，将替换当前队列。', '确认绑定')) return null;
-        return mutate(null, () => api.rooms.bindUser(room.room_code, name, { signal }),
-            r => '已绑定用户 ' + r.username);
+            '该用户的其他活动房间会被释放。若有已保存的非空队列，将替换当前队列。', '确认绑定', request)) return null;
+        return mutate(null, signal => api.rooms.bindUser(room.room_code, name, { signal }),
+            r => '已绑定用户 ' + r.username, false, request);
     }
 
-    async function switchRoom() {
+    async function switchRoom(options = {}) {
+        const request = scoped(options.signal);
         const room = getSnapshot();
         if (!room || !await confirmRoom(room, '更换房间号',
             room.username ? '原房间 ' + room.room_code + ' 将被释放，新房间会读取该用户保存的队列。'
-                : '新房间不会继承匿名房间 ' + room.room_code + ' 的队列。', '换房')) return null;
-        return create({ forceNew: true, username: room.username ?? '', audioLevel: room.audio_level });
+                : '新房间不会继承匿名房间 ' + room.room_code + ' 的队列。', '换房', request)) return null;
+        return create({ forceNew: true, username: room.username ?? '', audioLevel: room.audio_level }, false, request);
     }
 
-    async function closeRoom() {
+    async function closeRoom(options = {}) {
+        const request = scoped(options.signal);
         const room = getSnapshot();
         if (!room || !await confirmRoom(room, '关闭房间 ' + room.room_code,
-            '关闭后，VRChat 将无法继续使用这个房间号。', '关闭房间')) return false;
-        return !!await mutate(null, async () => {
+            '关闭后，VRChat 将无法继续使用这个房间号。', '关闭房间', request)) return false;
+        return !!await mutate(null, async signal => {
             try { return await api.rooms.close(room.room_code, { signal }); }
             catch (error) {
                 if (error.status === 404) return { ok: true };
                 throw error;
             }
-        }, r => '房间 ' + r.room_code + ' 已关闭');
+        }, r => '房间 ' + r.room_code + ' 已关闭', false, request);
     }
 
     async function copyRoomCode() {

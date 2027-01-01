@@ -1,6 +1,7 @@
 const running = new WeakMap();
 export function reducedMotion() {
-    return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    return globalThis.document?.documentElement?.dataset.reducedMotion === 'true' ||
+        !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
 
 export function cancelMotion(node) {

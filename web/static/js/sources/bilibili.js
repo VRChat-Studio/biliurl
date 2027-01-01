@@ -1,12 +1,10 @@
+import { isBiliQuery } from './registry.js';
+export { isBiliQuery };
 import { integer, required } from '../api/contracts.js';
 import { safeImageUrl } from '../core/dom.js';
 
 const cleanTitle = title => String(title ?? '').replace(/<\/?em\b[^>]*>/gi, '');
 const actions = ['append', 'play_next', 'play_now'];
-
-export function isBiliQuery(input) {
-    return /(?:^|[^a-z0-9])(?:BV[a-z0-9]{10}|av\d{1,12})(?:[^a-z0-9]|$)|(?:www\.|m\.)?bilibili\.com\/video\/|b23\.tv\/[a-z0-9]+/i.test(input);
-}
 
 function playCount(value) {
     if (value >= 100000000) return (value / 100000000).toFixed(1) + '亿播放';
@@ -72,8 +70,7 @@ export function createAdapter({ api }) {
         }
         if (!actions.includes(action)) throw new TypeError('Invalid video action');
         if (typeof input === 'string') {
-            const source = isBiliQuery(input) ? 'auto' : 'bili';
-            return { kind: 'add', body: { mode: action, source, query: input } };
+            return { kind: 'add', body: { mode: action, source: 'bili', query: input } };
         }
         return { kind: 'add', body: { mode: action, items: [buildQueueItem(input, page)] } };
     }

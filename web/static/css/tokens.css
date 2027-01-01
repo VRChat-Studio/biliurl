@@ -8,6 +8,9 @@
     --app-mv-bg: var(--md-sys-color-primary-container);
     --app-lossless-fg: var(--md-sys-color-on-tertiary-container);
     --app-lossless-bg: var(--md-sys-color-tertiary-container);
+    /* Keep destructive confirmations legible on both light and dark surfaces. */
+    --md-ref-palette-error40: #AF1D35;
+    --md-ref-palette-error100: #FFFFFF;
     --app-prefetch-fg: var(--md-sys-color-on-secondary-container);
     --app-prefetch-bg: var(--md-sys-color-secondary-container);
 
@@ -119,8 +122,8 @@
     --md-sys-color-on-tertiary: #FFFFFF;
     --md-sys-color-tertiary-container: #8FF5E4;
     --md-sys-color-on-tertiary-container: #003B34;
-    --md-sys-color-error: #AF1D35;
-    --md-sys-color-on-error: #FFFFFF;
+    --md-sys-color-error: var(--md-ref-palette-error40);
+    --md-sys-color-on-error: var(--md-ref-palette-error100);
     --md-sys-color-error-container: #FFDAD9;
     --md-sys-color-on-error-container: #78001E;
     --md-sys-color-warning: #805000;

@@ -93,7 +93,7 @@ export function createAdminSession({ api, store, bus, overlays, storage }) {
         return write('logout', () => api.auth.logout({ signal }));
     }
 
-    function changePassword({ currentPassword, oldPassword, newPassword } = {}) {
+    function changePassword({ currentPassword, oldPassword, newPassword } = {}, { signal: caller } = {}) {
         if (admin().status !== 'unlocked') return Promise.resolve(false);
         return write('change', () => {
             const current = (currentPassword ?? oldPassword ?? '').trim();
@@ -101,7 +101,7 @@ export function createAdminSession({ api, store, bus, overlays, storage }) {
             if (!current) throw new TypeError('请输入当前管理密码');
             if (Array.from(next).length < 6) throw new TypeError('新密码长度至少 6 位');
             if (current === next) throw new TypeError('新密码不能与当前密码相同');
-            return api.auth.changePassword(current, next, { signal });
+            return api.auth.changePassword(current, next, { signal: caller ? AbortSignal.any([signal, caller]) : signal });
         });
     }
 

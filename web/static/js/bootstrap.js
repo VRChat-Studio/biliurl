@@ -107,7 +107,11 @@ export function bootstrapApp({
     for (const [id, load] of Object.entries(loaders)) {
         const gate = id === 'auth-admin';
         boundaries[id] = new AppBoundary({
-            id, root: find('#slot-' + id), load, faults,
+            id, root: find('#slot-' + id), faults,
+            load: id in accounts ? async () => {
+                const [feature] = await Promise.all([load(), api[accounts[id]].load()]);
+                return feature;
+            } : load,
             context: { ...context, requestRender: () => boundaries[id].render(),
                 ...(gate ? { gateRendered, revoke } : {}) },
             onFault(error, detail) {
@@ -148,7 +152,7 @@ export function bootstrapApp({
         revoke();
         const cleanups = [
             ...Object.values(boundaries).map(boundary => () => boundary.unmount()),
-            () => shell.dispose(), () => roomSession.dispose(), () => adminSession.dispose(),
+            () => shell.dispose(), () => queueCommands.dispose(), () => roomSession.dispose(), () => adminSession.dispose(),
             () => poller.dispose(), () => overlays.dispose(), () => faults.clear()
         ];
         destroyed = Promise.allSettled(cleanups.map(async cleanup => cleanup()));

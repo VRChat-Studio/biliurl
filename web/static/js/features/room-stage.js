@@ -126,9 +126,9 @@ export function createFeature(ctx) {
             case 'cancel': return drawer(false);
             case 'refresh': return service.refreshRoom();
             case 'pool': return service.refreshPool();
-            case 'reopen': return perform(service.reopenRoom);
-            case 'switch': return perform(service.switchRoom);
-            case 'close': return perform(service.closeRoom);
+            case 'reopen': return perform(() => service.reopenRoom({ signal: ctx.signal }));
+            case 'switch': return perform(() => service.switchRoom({ signal: ctx.signal }));
+            case 'close': return perform(() => service.closeRoom({ signal: ctx.signal }));
             case 'copy': {
                 const original = session;
                 if (await service.copyRoomCode() && !ctx.signal.aborted && session === original) {
@@ -143,14 +143,14 @@ export function createFeature(ctx) {
     async function submit(event) {
         event.preventDefault();
         const kind = event.target.dataset.form;
-        if (kind === 'create') return perform(() => service.createRoom({ username: find('#room-name').value }));
+        if (kind === 'create') return perform(() => service.createRoom({ username: find('#room-name').value }, { signal: ctx.signal }));
         if (kind === 'join') {
             const input = find('#room-join-code');
-            if (await perform(() => service.joinRoom(input.value))) input.value = '';
+            if (await perform(() => service.joinRoom(input.value, { signal: ctx.signal }))) input.value = '';
         } else if (kind === 'bind') {
             const input = find('#room-bind-name');
             if (!input.value.trim()) return input.focus();
-            if (await perform(() => service.bindUser(input.value)) && !ctx.signal.aborted) drawer(false);
+            if (await perform(() => service.bindUser(input.value, { signal: ctx.signal })) && !ctx.signal.aborted) drawer(false);
         }
     }
 

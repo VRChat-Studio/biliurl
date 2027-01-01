@@ -72,9 +72,13 @@
     --button-bg: var(--md-sys-color-error-container);
     --button-fg: var(--md-sys-color-on-error-container);
 }
-.button--filled.button--danger, .dialog:is([data-tone="error"], [data-tone="danger"]) .dialog__accept {
+.button--filled.button--danger {
     --button-bg: var(--md-sys-color-error);
     --button-fg: var(--md-sys-color-on-error);
+}
+.dialog .button--danger, .dialog:is([data-tone="error"], [data-tone="danger"]) .dialog__accept {
+    --button-bg: var(--md-ref-palette-error40);
+    --button-fg: var(--md-ref-palette-error100);
 }
 :is(.icon-button, .theme-toggle, .vrc-q-btn) {
     flex: none;
@@ -130,6 +134,16 @@
     outline-width: 3px;
 }
 textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; }
+@media (forced-colors: none) {
+    select.field__control {
+        appearance: none;
+        padding-inline-end: 36px;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237F788C' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right var(--space-3) center;
+        background-size: var(--size-icon-md);
+    }
+}
 
 /* Equal-width segments. Set --segment-count and --active-index (zero-based)
    on the track when rendering an explicit indicator. */
@@ -254,10 +268,11 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
     justify-content: space-between;
     font: var(--type-title-md);
 }
-.disclosure__chevron, .disclosure__trigger > .icon:last-child {
+.disclosure__chevron, .disclosure__trigger > .icon:last-child, details > summary .icon {
     transition: transform var(--duration-md) var(--ease-standard);
 }
 .disclosure:is([open], [data-open="true"], .is-open) .disclosure__chevron,
+details[open] > summary .icon,
 .disclosure__trigger[aria-expanded="true"] > .icon:last-child { transform: rotate(180deg); }
 
 .disclosure__content, .room-bind, .qr-login {
@@ -373,7 +388,7 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
 .skeleton--qr { inline-size: min(100%, 200px); aspect-ratio: 1; }
 
 /* Only these five elevated surfaces may opt into translucent materials. */
-.top-bar, .bottom-nav, .overflow-menu, .dialog, .toast {
+.top-bar, .bottom-nav, .overflow-menu, .popover-menu, .dialog, .toast {
     --overlay-color: var(--raised);
     background-color: var(--overlay-color);
 }
@@ -388,7 +403,7 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (color: color-mix(in srgb, black, transparent)) {
     :root:is(:not([data-material]), [data-material="frosted"])
-        :is(.top-bar, .bottom-nav, .overflow-menu, .dialog, .toast) {
+        :is(.top-bar, .bottom-nav, .overflow-menu, .popover-menu, .dialog, .toast) {
         background-color: color-mix(in srgb, var(--overlay-color) var(--overlay-opacity, var(--material-opacity)), transparent);
         -webkit-backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
         backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
@@ -396,7 +411,7 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
     :root:is(:not([data-material]), [data-material="frosted"])
-        :is(.top-bar, .bottom-nav, .overflow-menu, .dialog, .toast) {
+        :is(.top-bar, .bottom-nav, .overflow-menu, .popover-menu, .dialog, .toast) {
         background-color: var(--overlay-color);
         -webkit-backdrop-filter: none;
         backdrop-filter: none;
@@ -479,11 +494,11 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
     transform-origin: top right;
     color: var(--ink);
 }
-.popover-menu { position: fixed; background-color: var(--raised); }
 .overflow-menu__item, .popover-menu__item {
     display: flex;
     width: 100%;
     min-block-size: var(--size-touch);
+    align-items: center;
     justify-content: flex-start;
     text-align: start;
     border-radius: var(--radius-lg);
@@ -491,34 +506,51 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
     text-decoration: none;
     color: var(--ink);
 }
-:is(.overflow-menu__item, .popover-menu__item):is([data-tone="error"], [data-action="remove"]) {
+:is(.overflow-menu__item, .popover-menu__item) > svg {
+    flex: none;
+    inline-size: var(--size-icon-md);
+    block-size: var(--size-icon-md);
+}
+:is(.overflow-menu__item, .popover-menu__item):is([data-tone="danger"], [data-tone="error"], [data-action="remove"]) {
     color: var(--md-sys-color-error);
 }
-.overflow-menu__separator {
+.overflow-menu__separator, .popover-menu__separator {
     block-size: 1px;
     margin: var(--space-1) var(--space-3);
     background: var(--md-sys-color-outline-variant);
 }
-:is(.overflow-menu, .popover-menu, .toast):is([data-open="false"], .is-closed, [aria-hidden="true"]) {
+:is(.overflow-menu, .popover-menu, .toast):is([data-open="false"], .is-closed, [aria-hidden="true"], [data-state="closing"]),
+.dialog[data-state="closing"] {
     pointer-events: none;
     opacity: 0;
-    visibility: hidden;
     transform: translateY(6px) scale(.97);
     transition-timing-function: var(--ease-exit);
-    transition-delay: 0s, 0s, var(--duration-md);
+    transition-duration: var(--duration-sm);
+}
+:is(.overflow-menu, .popover-menu, .toast):is([data-open="false"], .is-closed, [aria-hidden="true"]) {
+    visibility: hidden;
+    transition-duration: var(--duration-sm), var(--duration-sm), 0s;
+    transition-delay: 0s, 0s, var(--duration-sm);
+}
+.dialog[data-state="closing"]::backdrop,
+.dialog-backdrop:has(.dialog[data-state="closing"]) {
+    opacity: 0;
+    transition: opacity var(--duration-sm) var(--ease-exit);
 }
 
+.toast, .status-toast, .toast-stack {
+    position: fixed;
+    z-index: var(--z-toast);
+    inset-block-end: var(--bottom-offset);
+    inset-inline-end: var(--layout-gutter);
+    inline-size: min(360px, 100% - 2 * var(--layout-gutter));
+}
 .toast, .status-toast {
     --overlay-opacity: var(--material-toast-opacity);
     --focus-color: var(--md-sys-color-inverse-primary);
     --toast-accent: var(--md-sys-color-inverse-primary);
-    position: fixed;
-    z-index: var(--z-toast);
-    inset-block-end: var(--bottom-offset);
-    inset-inline-start: var(--layout-gutter);
-    inline-size: min(360px, 100% - 2 * var(--layout-gutter));
     max-block-size: min(50dvh, 420px);
-    overflow: auto;
+    overflow: hidden;
     padding: var(--space-2) var(--space-4) var(--space-4);
     border-radius: var(--radius-xl);
     background-color: var(--overlay-color);
@@ -528,15 +560,16 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
 
 .status-toast { display: none; }
 .status-toast.show { display: block; animation: ui-enter var(--duration-md) var(--ease-enter); }
+.toast { display: flex; flex-direction: column; }
+.toast__header, .toast__progress { flex-shrink: 0; }
+.toast__body { overflow-y: auto; }
 .toast-stack {
     display: grid;
+    grid-auto-rows: max-content;
     gap: var(--space-2);
-    position: fixed;
-    z-index: var(--z-toast);
-    inset-inline-start: var(--layout-gutter);
-    inset-block-end: var(--bottom-offset);
-    inline-size: min(360px, 100% - 2 * var(--layout-gutter));
     max-block-size: 70dvh;
+    /* Clip the stack to the same curve as the toast, including its shadow. */
+    border-radius: var(--radius-xl);
     overflow-y: auto;
 }
 .toast-stack > .toast { position: relative; inset: auto; inline-size: 100%; }

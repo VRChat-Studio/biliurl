@@ -62,10 +62,10 @@ export function createFeature(ctx) {
         try {
             const accepted = await overlays.dialog.confirm({
                 title: '修改管理密码', message: '修改后所有管理会话将失效，需要用新密码重新解锁。VR 点歌不受影响。',
-                accept: '确认修改', signal: dialog.signal
+                accept: '确认修改', tone: 'danger', signal: dialog.signal
             });
             if (!accepted || dialog.signal.aborted || signal.aborted || admin().epoch !== epoch) return;
-            if (await adminSession.changePassword({ currentPassword, newPassword })) {
+            if (await adminSession.changePassword({ currentPassword, newPassword }, { signal })) {
                 notify('密码已修改，请使用新密码重新解锁');
             }
         } finally {
@@ -93,7 +93,7 @@ export function createFeature(ctx) {
                     <h2>管理员已解锁</h2>
                     <button class="button button--danger" type="button" data-logout>退出管理</button>
                 </header>
-                <section class="password-change disclosure" data-slot="password-change" data-open="false">
+                <section class="password-change disclosure panel" data-slot="password-change" data-open="false">
                     <button class="disclosure__trigger" aria-controls="password-content" aria-expanded="false" type="button">
                         修改管理密码<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg>
                     </button>

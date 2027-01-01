@@ -130,14 +130,15 @@ export function createFeature(ctx) {
 
     function select(method) {
         if (busy) return;
-        const opening = method === 'qr' && find('.qr-login').inert;
-        if (!opening) qr.close();
+        if (method !== 'qr') qr.close();
         for (const button of root.querySelectorAll('[data-method]')) {
-            button.setAttribute('aria-pressed', String(button.dataset.method === method && (method !== 'qr' || opening)));
+            if (button.dataset.method !== 'qr') {
+                button.setAttribute('aria-pressed', String(button.dataset.method === method));
+            }
         }
         for (const form of root.querySelectorAll('form')) form.hidden = form.dataset.slot !== method + '-login';
         if (method === 'sms') countdown();
-        if (opening) return qr.start();
+        if (method === 'qr') return qr.toggle();
     }
 
     function mount() {
@@ -197,7 +198,7 @@ export function createFeature(ctx) {
             submit(event.currentTarget, () => api.refreshCookie({ signal }), 'Cookie 缓存已刷新'));
         ctx.listen(find('[data-logout]'), 'click', async event => {
             const button = event.currentTarget;
-            if (await overlays.dialog.confirm({ title: '退出网易云', message: '确定退出服务端的网易云音乐账号吗？', accept: '退出', signal })) {
+            if (await overlays.dialog.confirm({ tone: 'danger', title: '退出网易云', message: '确定退出服务端的网易云音乐账号吗？', accept: '退出', signal })) {
                 return submit(button, () => api.logout({ signal }), '已退出网易云账号');
             }
         });

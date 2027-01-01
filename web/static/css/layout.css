@@ -42,7 +42,7 @@
     inset-block-start: 0;
     z-index: var(--z-sticky);
     padding-block-start: var(--safe-top);
-    min-block-size: var(--top-height);
+    block-size: var(--top-height);
 }
 
 .top-bar, .top-bar__inner, .top-bar__actions, .main-nav, .section-nav, .bottom-nav {
@@ -54,15 +54,17 @@
 .top-bar, .top-bar__inner {
     justify-content: space-between;
     min-inline-size: 0;
+    white-space: nowrap;
 }
 
 .top-bar:not(:has(> .top-bar__inner)) {
     padding-inline: max(var(--layout-gutter), (100% - var(--layout-max)) / 2);
 }
 
-.top-bar__inner { min-block-size: 64px; }
+.top-bar__inner { block-size: 64px; }
 .top-bar__brand { font: var(--type-title-lg); letter-spacing: -.02em; }
-.top-bar__actions { flex-shrink: 0; }
+.top-bar__brand, .top-bar__actions, .main-nav,
+.top-bar__actions > *, .main-nav > * { flex-shrink: 0; }
 .top-bar__title { min-inline-size: 0; }
 .main-nav, .section-nav { display: none; }
 
@@ -103,6 +105,7 @@
     position: sticky;
     inset-block-start: var(--top-height);
     z-index: var(--z-sticky);
+    padding-inline: var(--layout-gutter);
     background-color: var(--canvas);
 }
 
@@ -193,20 +196,36 @@ body > .theme-toggle {
     .station-grid__playback, .vrc-queue-card {
         position: sticky;
         inset-block-start: var(--sticky-offset);
-        max-block-size: calc(100dvh - var(--sticky-offset) - var(--bottom-offset));
+        --playback-height: calc(100dvh - var(--sticky-offset) - var(--bottom-offset));
+    }
+    .vrc-queue-card {
+        max-block-size: var(--playback-height);
         overflow-y: auto;
         scrollbar-width: thin;
         scroll-padding-block: var(--space-2);
     }
-    .station-grid__playback > .queue, .station-grid__playback > [data-slot="queue"] {
+    .station-grid__playback {
+        block-size: var(--playback-height);
+        overflow: hidden;
+    }
+    /* The queue slot hosts the stage and controls alongside the queue panel. */
+    .station-grid__playback :is([data-slot="queue"], .queue) {
         display: flex;
         flex-direction: column;
-        min-block-size: 196px;
         flex: 1 1 auto;
+        min-block-size: 0;
+        overflow: hidden;
+    }
+    .station-grid__playback > [data-slot="queue"]:not(.queue) { gap: var(--space-3); }
+    .station-grid__playback :is(.now-playing, .playback-controls, .queue__header, .queue-limit, .panel__actions) {
+        flex-shrink: 0;
     }
     .station-grid__playback .queue-list {
-        min-block-size: 80px;
+        flex: 1 1 auto;
+        min-block-size: 140px;
         overflow-y: auto;
         scrollbar-width: thin;
+        scroll-behavior: smooth;
+        scroll-padding-block: var(--space-2);
     }
 }

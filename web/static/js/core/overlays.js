@@ -1,6 +1,8 @@
 import { element } from './dom.js';
 
-// Text-only overlay primitives. Supplying a feature signal also closes its
+import { reducedMotion } from './motion.js';
+
+// Overlay primitives. Supplying a feature signal also closes its
 // overlays when the feature is unmounted, without touching other owners.
 export function createOverlays({ root = document.body } = {}) {
     const doc = root.ownerDocument;
@@ -8,23 +10,37 @@ export function createOverlays({ root = document.body } = {}) {
     const toasts = new Map();
     const cleanups = new Set();
 
-    function attach(node, signal, onClose) {
+    function attach(node, signal, onClose, animated = false) {
         const owner = new AbortController();
-        const close = value => {
-            if (!cleanups.delete(close)) return;
+        let timer;
+        const finish = value => {
+            if (!cleanups.delete(abort)) return;
+            clearTimeout(timer);
             signal?.removeEventListener('abort', abort);
             owner.abort();
             node.remove();
             onClose(value);
         };
-        const abort = () => close();
+        const abort = () => finish();
+        const close = value => {
+            if (owner.signal.aborted) return;
+            if (!animated || reducedMotion()) return finish(value);
+            owner.abort();
+            node.dataset.state = 'closing';
+            node.inert = true;
+            // Keep the caller's abort handler live throughout the exit transition.
+            node.addEventListener('transitionend', event => {
+                if (event.target === node && event.propertyName === 'opacity') finish(value);
+            });
+            timer = setTimeout(() => finish(value), 220);
+        };
         root.append(node);
-        cleanups.add(close);
+        cleanups.add(abort);
         signal?.addEventListener('abort', abort, { once: true });
         return { close, signal: owner.signal };
     }
 
-    function confirm({ title, message, accept = '确认', cancel = '取消', signal }) {
+    function confirm({ title, message, accept = '确认', cancel = '取消', tone, signal }) {
         if (signal?.aborted) return Promise.resolve(false);
         const dialog = make('dialog', 'dialog');
         if (!dialog.showModal) return Promise.resolve(doc.defaultView.confirm(message || title));
@@ -32,15 +48,22 @@ export function createOverlays({ root = document.body } = {}) {
         return new Promise((resolve, reject) => {
             const no = make('button', 'dialog__cancel', cancel);
             const yes = make('button', 'dialog__accept', accept);
+            if (tone === 'danger') {
+                yes.classList.add('button--danger');
+                dialog.dataset.tone = tone;
+            }
             dialog.setAttribute('aria-label', title);
             dialog.append(make('h2', 'dialog__title', title), make('p', 'dialog__desc', message), no, yes);
             const owner = attach(dialog, signal, value => {
                 resolve(value === true);
                 focus?.focus({ preventScroll: true });
-            });
+            }, true);
             no.onclick = () => owner.close(false);
             yes.onclick = () => owner.close(true);
-            dialog.addEventListener('cancel', () => owner.close(false), { signal: owner.signal });
+            dialog.addEventListener('cancel', event => {
+                event.preventDefault();
+                owner.close(false);
+            }, { signal: owner.signal });
             dialog.addEventListener('close', () => owner.close(false), { signal: owner.signal });
             try {
                 dialog.showModal();
@@ -56,17 +79,30 @@ export function createOverlays({ root = document.body } = {}) {
     function open(anchor, actions, { signal } = {}) {
         if (signal?.aborted) return Promise.resolve();
         return new Promise(resolve => {
-            const menu = make('div', 'popover-menu');
+            const menu = make('div', 'popover-menu overflow-menu');
             menu.setAttribute('role', 'menu');
             const owner = attach(menu, signal, value => {
                 anchor.setAttribute('aria-expanded', 'false');
                 resolve(value);
                 anchor.focus({ preventScroll: true });
-            });
+            }, true);
             const options = { signal: owner.signal };
             anchor.setAttribute('aria-expanded', 'true');
             const buttons = actions.map(action => {
                 const button = make('button', 'popover-menu__item', action.label);
+                button.dataset.action = action.id;
+                if (action.tone) button.dataset.tone = action.tone;
+                if (action.icon) {
+                    const ns = 'http://www.w3.org/2000/svg';
+                    const svg = doc.createElementNS(ns, 'svg');
+                    svg.setAttribute('class', 'icon');
+                    svg.setAttribute('aria-hidden', 'true');
+                    svg.setAttribute('focusable', 'false');
+                    const use = doc.createElementNS(ns, 'use');
+                    use.setAttribute('href', '#i-' + action.icon);
+                    svg.append(use);
+                    button.prepend(svg);
+                }
                 button.type = 'button';
                 button.disabled = !!action.disabled;
                 button.setAttribute('role', 'menuitem');
@@ -74,11 +110,18 @@ export function createOverlays({ root = document.body } = {}) {
                 menu.append(button);
                 return button;
             }).filter(button => !button.disabled);
-            const bounds = anchor.getBoundingClientRect();
             const view = doc.defaultView;
             menu.style.position = 'fixed';
-            menu.style.left = Math.max(0, Math.min(bounds.left, view.innerWidth - menu.offsetWidth)) + 'px';
-            menu.style.top = Math.max(0, Math.min(bounds.bottom, view.innerHeight - menu.offsetHeight)) + 'px';
+            function position() {
+                const bounds = anchor.getBoundingClientRect();
+                if (!anchor.isConnected || bounds.bottom < 0 || bounds.top > view.innerHeight ||
+                    bounds.right < 0 || bounds.left > view.innerWidth) return owner.close();
+                menu.style.left = Math.max(0, Math.min(bounds.left, view.innerWidth - menu.offsetWidth)) + 'px';
+                menu.style.top = Math.max(0, Math.min(bounds.bottom, view.innerHeight - menu.offsetHeight)) + 'px';
+            }
+            position();
+            view.addEventListener('resize', position, options);
+            view.addEventListener('scroll', position, { ...options, capture: true, passive: true });
             doc.addEventListener('pointerdown', event => {
                 if (!menu.contains(event.target)) owner.close();
             }, options);
@@ -120,7 +163,7 @@ export function createOverlays({ root = document.body } = {}) {
         const owner = attach(node, signal, () => {
             clearTimeout(toasts.get(id)?.timer);
             toasts.delete(id);
-        });
+        }, true);
         toasts.set(id, { node, body, progress, close: owner.close });
         dismiss.addEventListener('click', owner.close);
         minimize.addEventListener('click', () => {
@@ -140,6 +183,7 @@ export function createOverlays({ root = document.body } = {}) {
             const view = doc.defaultView;
             node.style.position = 'fixed';
             node.style.bottom = 'auto';
+            node.style.right = 'auto';
             node.style.left = Math.max(0, Math.min(event.clientX - offset[0], view.innerWidth - node.offsetWidth)) + 'px';
             node.style.top = Math.max(0, Math.min(event.clientY - offset[1], view.innerHeight - node.offsetHeight)) + 'px';
         });

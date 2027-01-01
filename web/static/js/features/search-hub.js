@@ -8,6 +8,7 @@ const options = {
     bili: ['B站', '视频、UP 主、BV、av 或 b23.tv 链接']
 };
 const labels = { play_next: '插播', play_now: '立即播放', mv_append: 'MV 入队', mv_play_now: '播放 MV' };
+const actionIcons = { play_next: 'skip-forward', play_now: 'play', mv_append: 'plus', mv_play_now: 'video' };
 const empty = { page: 1, resultType: null, state: 'idle', error: null, items: [], total: 0,
     hasMore: false, playlist: null, biliVideo: null };
 const image = (url, cls) => url ? `<img class="${cls}" alt="" loading="lazy" referrerpolicy="no-referrer" src="${esc(url)}">` : '';
@@ -30,7 +31,7 @@ function row(item, i) {
         `<span class="media-row__index">${i + 1}</span><div class="media-row__cover">${image(item.cover, '') || icon(video ? 'video' : 'music')}</div>`}
       <div class="media-row__body">
         <div class="media-row__title" title="${esc(item.title)}">${esc(item.title || '第 ' + item.page + ' 集')}</div>
-        <div class="media-row__meta">${esc([duration(item.durationMs), item.subtitle].filter(Boolean).join(' · '))}</div>
+        <div class="media-row__meta">${esc(item.subtitle)} <span>${duration(item.durationMs)}</span></div>
         <div class="media-row__badges">${page ? (item.isDefault ? '默认分P' : '') :
             `<span class="badge" data-kind="source" data-source="${video ? 'bili' : 'ncm'}">${video ? 'B站' : '网易云'}</span>`}${badges}</div>
       </div>
@@ -45,7 +46,7 @@ function preview(s) {
     const v = s.biliVideo;
     if (p) return `<div class="playlist-preview"><div class="playlist-preview__header">
         ${image(p.cover, 'playlist-preview__cover')}<div class="playlist-preview__body">
-        <h3>${esc(p.title)}</h3><p class="playlist-preview__meta">${esc(p.subtitle)} · 共 ${Number(p.trackCount)} 首 · 播放 ${Number(p.playCount).toLocaleString()} 次</p></div></div>
+        <h3>${esc(p.title)}</h3><p class="playlist-preview__meta"><span>${esc(p.subtitle)}</span> <span>共 ${Number(p.trackCount)} 首</span> <span>播放 ${Number(p.playCount).toLocaleString()} 次</span></p></div></div>
         <div class="playlist-preview__actions">
           <button class="button button--tonal" data-action="import">整单加入队列</button>
           <button class="button button--filled" data-action="replace" ${p.children.length ? '' : 'disabled'}>替换队列并立即播放</button>
@@ -53,7 +54,7 @@ function preview(s) {
     if (!v) return '';
     return `<div class="video-preview"><div class="video-preview__header">
         ${image(v.cover, 'video-preview__cover')}<div class="video-preview__body"><h3>${esc(v.title)}</h3>
-        <p class="video-preview__meta">${esc(v.subtitle)} · ${duration(v.durationMs)}</p></div></div>
+        <p class="video-preview__meta"><span>${esc(v.subtitle)}</span> <span>${duration(v.durationMs)}</span></p></div></div>
         ${v.children.length > 1 ? '<button class="button button--tonal" data-action="append_all">全部分P加入队列</button>' : ''}</div>`;
 }
 
@@ -64,7 +65,7 @@ export function createFeature(ctx) {
     const update = patch => store.update('search', s => ({ ...s, ...patch }));
     const full = () => store.get('room').snapshot?.queue.length >= 500;
     const find = selector => root.querySelector(selector);
-    let input, results, request, rendered, ordering = false;
+    let input, results, request, rendered;
 
     function select(source) {
         if (!Object.hasOwn(options, source) || source === state().source) return;
@@ -132,20 +133,16 @@ export function createFeature(ctx) {
             : `<div class="empty-state" data-kind="${s.state === 'error' ? 'error' : 'empty'}"><p>${esc(message)}</p>
                 <button class="button" data-action="retry">重新尝试</button></div>`;
         results.innerHTML = `<div class="search-results__header"><h3>${s.state === 'loading' ? '正在搜索或解析' :
-            '本次结果 · ' + s.total + (pages ? 'P' : ' 项')}</h3><button class="button button--text" data-action="clear">清空结果</button></div>
+            '共 ' + s.total + (pages ? ' 个分P' : ' 项结果')}</h3><button class="button button--text" data-action="clear">清空结果</button></div>
             ${preview(s)}${body}${(s.hasMore || s.page > 1) && s.state !== 'loading' ?
             `<div class="pagination"><button class="button" data-action="prev" ${s.page <= 1 ? 'disabled' : ''}>上一页</button>
              第 ${s.page} 页<button class="button" data-action="next" ${!s.hasMore ? 'disabled' : ''}>下一页</button></div>` : ''}`;
         capacity();
     }
 
-    async function order(s, action, item) {
+    function order(s, action, item) {
         const id = s.playlist ? 'playlist' : s.biliVideo || item?.kind === 'video' ? 'bili' : 'ncm';
-        const result = await registry.run(id, 'buildOrder', s.biliVideo ?? item, action, s.biliVideo ? item : undefined);
-        if (signal.aborted || s !== state()) return;
-        if (!result.ok) return overlays.toast.show(result.error.message, 'error', { signal });
-        const cmd = result.value;
-        return cmd.kind === 'importPlaylist' ? commands.importPlaylist(cmd.body) : commands.addItems(cmd.body);
+        return commands.orderFromSource(id, s.biliVideo ?? item, action, s.biliVideo ? item : undefined, { signal });
     }
 
     async function click(event) {
@@ -160,25 +157,21 @@ export function createFeature(ctx) {
         const item = li && s.items[Number(li.dataset.index)];
         if (action === 'more') {
             const actions = Object.entries(labels).filter(([id]) => item.actions.includes(id))
-                .map(([id, label]) => ({ id, label, disabled: id === 'mv_append' && full() }));
-            if (item.kind === 'video') actions.push({ id: 'pages', label: '查看分P' });
+                .map(([id, label]) => ({ id, label, icon: actionIcons[id], disabled: id === 'mv_append' && full() }));
+            if (item.kind === 'video') actions.push({ id: 'pages', label: '查看分P', icon: 'list-music' });
             action = await overlays.popover.open(button, actions, { signal });
             if (!action || signal.aborted || s !== state()) return;
             if (action === 'pages') return search(1, item.bvid);
         }
-        if (ordering || (!item && !action)) return;
-        ordering = true;
-        try {
-            if (action === 'direct' || action === 'now') {
-                const raw = input.value;
-                const data = await commands.quickOrder(raw, action === 'now' ? 'play_now' : 'append');
-                if (data && !signal.aborted && input.value === raw) input.value = '';
-            } else if (action === 'import' || action === 'replace') {
-                await order(s, action === 'replace' ? 'play_now' : 'append', s.playlist);
-            } else if (action === 'append_all' || item) {
-                await order(s, action || 'append', item);
-            }
-        } finally { ordering = false; }
+        if (action === 'direct' || action === 'now') {
+            const raw = input.value;
+            const data = await commands.quickOrder(raw, action === 'now' ? 'play_now' : 'append', { signal });
+            if (data && !signal.aborted && input.value === raw) input.value = '';
+        } else if (action === 'import' || action === 'replace') {
+            return order(s, action === 'replace' ? 'play_now' : 'append', s.playlist);
+        } else if (action === 'append_all' || item) {
+            return order(s, action || 'append', item);
+        }
     }
 
     function mount() {

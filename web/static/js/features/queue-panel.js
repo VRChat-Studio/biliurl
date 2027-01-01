@@ -177,6 +177,7 @@ export function createFeature(ctx) {
         stage(room);
         find('.queue__count').textContent = rows.length + ' / 500';
         find('.queue__revision').textContent = room ? 'rev ' + room.rev : '';
+        find('.queue').dataset.hasItems = String(rows.length > 0);
         find('.queue').dataset.capacity = rows.length >= 500 ? 'full' : 'available';
         find('.queue-limit').textContent = room?.current_index < 0 ?
             '队列已满 · 500 / 500。当前暂无播放，插播或立即播放会替换整个队列。' :
@@ -189,29 +190,29 @@ export function createFeature(ctx) {
         const button = event.target.closest('button');
         if (button?.dataset.source) return ctx.bus.emit('search:focus', { source: button.dataset.source });
         const action = button?.dataset.action;
-        if (action === 'mode') return commands.cyclePlayMode();
-        if (action === 'clear') return commands.clearQueue();
-        if (['prev', 'next', 'shuffle'].includes(action)) return commands.control(action);
+        if (action === 'mode') return commands.cyclePlayMode({ signal });
+        if (action === 'clear') return commands.clearQueue({ signal });
+        if (['prev', 'next', 'shuffle'].includes(action)) return commands.control(action, { signal });
         const row = event.target.closest('.queue-row');
         if (!row || row.inert) return;
         const key = row.dataset.key;
         let index = rows.findIndex(r => r.key === key);
         if (index < 0) return;
-        if (action !== 'more') return commands.jump(index);
+        if (action !== 'more') return commands.jump(index, { signal });
         const selection = await ctx.overlays.popover.open(button, [
-            { id: 'pin', label: '置顶', disabled: !index },
-            { id: 'up', label: '上移', disabled: !index },
-            { id: 'down', label: '下移', disabled: index === rows.length - 1 },
-            { id: 'remove', label: '从队列移除' }
+            { id: 'pin', icon: 'arrow-up-to-line', label: '置顶', disabled: !index },
+            { id: 'up', icon: 'arrow-up', label: '上移', disabled: !index },
+            { id: 'down', icon: 'arrow-down', label: '下移', disabled: index === rows.length - 1 },
+            { id: 'remove', icon: 'trash-2', tone: 'danger', label: '从队列移除' }
         ], { signal });
         if (signal.aborted || !selection) return;
         index = rows.findIndex(r => r.key === key);
         if (index < 0) return;
-        if (selection === 'pin') return commands.pinToTop(index);
-        if (selection === 'remove') return commands.remove(index);
-        return commands.move(index, index + (selection === 'up' ? -1 : 1));
+        if (selection === 'pin') return commands.pinToTop(index, { signal });
+        if (selection === 'remove') return commands.remove(index, { signal });
+        return commands.move(index, index + (selection === 'up' ? -1 : 1), { signal });
     }
-function mount() {
+    function mount() {
         root.innerHTML = `<section class="now-playing" data-slot="now-playing">
           <div class="now-playing__artwork"></div><div class="now-playing__body">
             <div class="now-playing__badges"></div><h2 class="now-playing__title"></h2>
@@ -225,7 +226,9 @@ function mount() {
             <button class="icon-button" aria-label="清空队列" data-action="clear">${icon('trash-2')}</button>
           </div>
           <section class="panel queue">
-            <div class="queue__header"><h2>同步队列</h2><span class="queue__count"></span><span class="queue__revision"></span></div>
+            <div class="queue__header">
+              <div class="vrc-queue-title-group"><h2>同步队列</h2><span class="queue__count"></span></div>
+              <span class="queue__revision"></span></div>
             <div class="queue-limit" role="status"></div>
             <div class="panel__actions"><button class="button button--text" data-source="ncm">搜歌</button>
               <button class="button button--text" data-source="playlist">歌单导入</button>

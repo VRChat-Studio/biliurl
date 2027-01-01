@@ -1,3 +1,4 @@
+import { isPlaylistQuery } from './registry.js';
 import { ncmTrack, ncmQueueItem } from '../api/media.js';
 import { required } from '../api/contracts.js';
 
@@ -37,7 +38,7 @@ export function createAdapter({ api }) {
         detect(input, { selected, intent } = {}) {
             if (!input.trim()) return 0;
             if (selected === 'playlist' && intent === 'quick') return 110;
-            if (/music\.163\.com\/(?:#\/)?playlist\b|(?:^|\/)playlist\/\d+|playlist\?[^#\s]*id=\d+/i.test(input)) return 90;
+            if (isPlaylistQuery(input)) return 90;
             return selected === 'playlist' ? 80 : 0;
         },
         search: resolve, resolve, mapResult, buildOrder, buildQueueItem: ncmQueueItem,

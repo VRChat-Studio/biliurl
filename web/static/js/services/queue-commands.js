@@ -10,12 +10,12 @@ function sameRoom(a, b) {
 export function createQueueCommands({ api, store, bus, roomSession, overlays, sources, sourceRegistry }) {
     const registry = sourceRegistry ?? sources ?? createSourceRegistry({ api });
     const owner = new AbortController();
-    const { signal } = owner;
     const current = () => roomSession.getSnapshot();
-    const confirm = (title, message, accept) => overlays.dialog.confirm({ title, message, accept, signal });
     let tail = Promise.resolve();
 
-    async function permitted(cmd, room) {
+    async function permitted(cmd, room, signal) {
+        const confirm = (title, message, accept) =>
+            overlays.dialog.confirm({ title, message, accept, signal, tone: 'danger' });
         const { kind, body } = cmd;
         const count = room.queue.length;
         if (kind === 'clear') {
@@ -27,7 +27,7 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
                 ? preview.children : (await api.media.playlistTracks(body.playlist_id, { signal })).songs;
             if (!songs?.length) throw new Error('未获取到歌单曲目，已取消替换');
             return confirm('替换队列并立即播放',
-                `将清空当前 ${count} 项，最多导入 500 项。若服务器重新读取时歌单为空，原队列也会被清空。`,
+                `将清空当前 ${count} 项，最多导入 500 项。若歌单为空或读取失败，将保留原队列。`,
                 '替换播放');
         }
         if (!['add', 'importPlaylist'].includes(kind)) return true;
@@ -46,7 +46,8 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
         return true;
     }
 
-    async function send(cmd, room) {
+    async function send(cmd, room, signal) {
+        signal.throwIfAborted();
         const id = room.room_code ?? room.room_id;
         const opts = { signal };
         switch (cmd.kind) {
@@ -55,6 +56,7 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
                 catch (error) {
                     if (!cmd.fallback || error.status !== 400) throw error;
                     const retry = await cmd.fallback(error, opts);
+                    signal.throwIfAborted();
                     return api.queue.add(id, retry.body, opts);
                 }
             case 'importPlaylist': return api.queue.importPlaylist(id, cmd.body, opts);
@@ -67,7 +69,7 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
         }
     }
 
-    function notifyResult(data, cmd, autoCreated) {
+    function notifyResult(data, cmd, autoCreated, signal) {
         const { room, feedback } = data;
         if (feedback) {
             const prefix = autoCreated ? '已自动申请房间 ' : '房间 ';
@@ -84,7 +86,7 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
         if (text) overlays.toast.show(text, 'success', { signal });
     }
 
-    async function execute(build, initial) {
+    async function execute(build, initial, signal) {
         if (signal.aborted) return null;
         const cmd = await build();
         if (signal.aborted) return null;
@@ -92,7 +94,7 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
         if (!ordering && !initial) return null;
         if (initial && !sameRoom(initial, current())) throw new Error('房间已切换，请重新操作');
         if (cmd.kind === 'add' && !cmd.body.query && !cmd.body.items?.length) throw new Error('没有可加入的曲目');
-        const { room, autoCreated } = await roomSession.ensureRoom();
+        const { room, autoCreated } = await roomSession.ensureRoom({ signal });
         if (initial && !sameRoom(initial, room)) throw new Error('房间已切换，请重新操作');
         if (['jump', 'remove', 'move'].includes(cmd.kind)) {
             if (room.rev !== initial.rev) throw new Error('队列已更新，请重新选择曲目');
@@ -100,7 +102,7 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
             if (indices.some(i => !Number.isInteger(i) || i < 0 || i >= room.queue.length)) return null;
             if (cmd.kind === 'move' && cmd.from === cmd.to) return null;
         }
-        if (signal.aborted || !await permitted(cmd, room) || signal.aborted) return null;
+        if (signal.aborted || !await permitted(cmd, room, signal) || signal.aborted) return null;
         const before = current();
         if (!sameRoom(before, room) || room.rev !== before.rev || store.get('room').status !== 'active') {
             throw new Error('房间或队列已更新，请重新操作');
@@ -109,23 +111,24 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
         let data;
         let missing = false;
         try {
-            data = await send(cmd, before);
+            data = await send(cmd, before, signal);
             if (signal.aborted) return null;
             bus.emit('queue:identity', { before, after: data.room, cmd, result: data.queue_result });
-            notifyResult(data, cmd, autoCreated);
+            notifyResult(data, cmd, autoCreated, signal);
             return data;
         } catch (error) {
             data = error.result;
             missing = error.code === 'room_not_found';
             throw error;
         } finally {
-            bus.emit('queue:write-end', { before, room: data?.room, missing });
+            bus.emit('queue:write-end', { before, room: signal.aborted ? null : data?.room, missing: !signal.aborted && missing });
         }
     }
 
-    function submit(build) {
+    function submit(build, { signal: caller } = {}) {
+        const signal = caller ? AbortSignal.any([owner.signal, caller]) : owner.signal;
         const initial = current();
-        const run = tail.then(() => execute(build, initial)).catch(error => {
+        const run = tail.then(() => execute(build, initial, signal)).catch(error => {
             if (signal.aborted || error.kind === 'aborted') return null;
             const uncertain = ['network', 'timeout', 'invalid_response'].includes(error.kind);
             overlays.toast.show(uncertain ? '操作结果待确认，请刷新队列后核对' : error.message || '队列操作失败',
@@ -136,11 +139,11 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
         return run;
     }
 
-    function addItems({ items, mode = 'append', displayTitle = '' }) {
-        return submit(() => ({ kind: 'add', body: { items, mode }, displayTitle }));
+    function addItems({ items, mode = 'append', displayTitle = '' }, options) {
+        return submit(() => ({ kind: 'add', body: { items, mode }, displayTitle }), options);
     }
 
-    function quickOrder(query, mode = 'append') {
+    function quickOrder(query, mode = 'append', options) {
         const selected = store.get('search').source;
         return submit(async () => {
             const input = query.trim();
@@ -150,25 +153,30 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
             const order = await registry.run(adapter.id, 'buildOrder', input, mode);
             if (!order.ok) throw order.error;
             return order.value;
-        });
+        }, options);
     }
 
-    function importPlaylist({ playlist_id, playlistId, replace = false, play_now, playNow = false }) {
+    function importPlaylist({ playlist_id, playlistId, replace = false, play_now, playNow = false }, options) {
         return submit(() => ({
             kind: 'importPlaylist',
             body: { playlist_id: playlist_id ?? playlistId, replace, play_now: play_now ?? playNow }
-        }));
+        }), options);
     }
 
-    const control = action => submit(() => ({ kind: action === 'set_mode' ? 'mode' : action }));
-    const move = (from, to) => submit(() => ({ kind: 'move', from, to }));
+    const control = (action, options) => submit(() => ({ kind: action === 'set_mode' ? 'mode' : action }), options);
+    const move = (from, to, options) => submit(() => ({ kind: 'move', from, to }), options);
     return {
         addItems, quickOrder, importPlaylist, control, move,
-        cyclePlayMode: () => control('mode'),
-        jump: index => submit(() => ({ kind: 'jump', index })),
-        pinToTop: index => move(index, 0),
-        remove: index => submit(() => ({ kind: 'remove', index })),
-        clearQueue: () => control('clear'),
+        orderFromSource: (id, input, action, page, options) => submit(async () => {
+            const result = await registry.run(id, 'buildOrder', input, action, page);
+            if (!result.ok) throw result.error;
+            return result.value;
+        }, options),
+        cyclePlayMode: options => control('mode', options),
+        jump: (index, options) => submit(() => ({ kind: 'jump', index }), options),
+        pinToTop: (index, options) => move(index, 0, options),
+        remove: (index, options) => submit(() => ({ kind: 'remove', index }), options),
+        clearQueue: options => control('clear', options),
         dispose: () => owner.abort()
     };
 }
