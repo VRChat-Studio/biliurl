@@ -69,7 +69,7 @@ export function createFeature(ctx) {
     const find = q => root.querySelector(q);
     const reduce = () => reducedMotion() || store.get('shell').reducedMotion;
     const visible = () => store.get('shell').activeSection === 'queue';
-    let list, previous, hint, pending, wasPlaying;
+    let scroll, list, previous, hint, pending, wasPlaying;
     let serial = 0, rows = [];
     const allocate = item => ({ id: identity(item), key: 'item-' + ++serial });
 
@@ -97,8 +97,10 @@ export function createFeature(ctx) {
                 <span class="media-row__title"></span><span class="media-row__meta"></span>
                 <span class="media-row__badges"></span>
             </span>
+            <md-ripple></md-ripple>
+            <md-focus-ring></md-focus-ring>
           </button>
-          <button class="icon-button media-row__overflow" data-action="more" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作">${icon('ellipsis')}</button>`;
+          <md-icon-button class="media-row__overflow" data-action="more" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多操作">${icon('ellipsis')}</md-icon-button>`;
         return el;
     }
 
@@ -175,30 +177,32 @@ export function createFeature(ctx) {
         if (!unchanged) rows = room ? reconcile(same ? rows : [], room, edit, allocate) : [];
         const queue = find('.queue');
         const full = rows.length >= 500;
-        find('.queue__revision').textContent = room ? 'rev ' + room.rev : '';
+        find('[data-queue-rev]').textContent = 'rev ' + (room?.rev ?? 0);
         find('[data-queue-count]').textContent = rows.length + ' / 500';
         queue.dataset.hasItems = String(rows.length > 0);
         queue.dataset.capacity = full ? 'full' : 'available';
-        const limit = find('.queue-limit');
+        const limit = find('[data-queue-limit]');
         show(limit, full);
         limit.textContent = !full ? '' : room.current_index < 0 ?
             '队列已满 · 500 / 500。当前暂无播放，插播或立即播放会替换整个队列。' :
             '队列已满 · 500 / 500。请先移除部分曲目。插播或立即播放会替换队尾曲目。';
-        show(find('.empty-state'), !rows.length);
+        show(find('[data-queue-empty]'), !rows.length);
         show(list, !!rows.length);
-        if (!same) list.scrollTop = 0;
+        if (!same) scroll.scrollTop = 0;
         return patch(room, same && rows.length && visible() && !reduce(), playing);
     }
 
     async function click(event) {
-        const button = event.target.closest('button');
-        const action = button?.dataset.action;
-        const row = event.target.closest('.queue-row');
+        const button = event.target.closest('[data-action], [data-query], [data-filter]');
+        if (!button || button.disabled) return;
+        const action = button.dataset.action;
+        const row = button.closest('.queue-row');
         if (!row || row.inert || !visible()) return;
         const key = row.dataset.key;
         let index = rows.findIndex(r => r.key === key);
         if (index < 0) return;
-        if (action !== 'more') return commands.jump(index, { signal });
+        if (action === 'jump') return commands.jump(index, { signal });
+        if (action !== 'more') return;
         const selection = await ctx.overlays.popover.open(button, [
             { id: 'pin', icon: 'arrow-up-to-line', label: '置顶', disabled: !index },
             { id: 'up', icon: 'arrow-up', label: '上移', disabled: !index },
@@ -215,17 +219,23 @@ export function createFeature(ctx) {
     }
 
     function mount() {
-        root.innerHTML = `<section class="queue">
-            <header class="queue__header">
-                <h2>同步队列</h2>
-                <span class="badge" data-queue-count></span>
-                <span class="queue__revision badge" data-numeric></span>
+        root.innerHTML = `<section class="queue-pane queue">
+            <header class="pane-header queue__header">
+                <div class="queue__heading">
+                    <h2 class="pane-header__title">同步队列</h2>
+                    <span class="badge" data-queue-count>0 / 500</span>
+                </div>
+                <span class="badge queue__rev" data-queue-rev data-numeric>rev 0</span>
             </header>
-            <div class="queue-limit" role="status" hidden inert></div>
-            <ol class="queue-list" data-slot="queue-list" aria-label="同步队列曲目"></ol>
-            <div class="empty-state"><p>队列中暂无曲目</p></div>
+            <md-divider></md-divider>
+            <div class="pane-scroll queue__scroll">
+                <div class="queue-limit" data-queue-limit role="status" hidden inert></div>
+                <ol class="queue-list" data-queue-list data-slot="queue-list" aria-label="同步队列曲目"></ol>
+                <div class="queue-empty" data-queue-empty hidden inert><p>队列中暂无曲目</p></div>
+            </div>
         </section>`;
-        list = find('.queue-list');
+        scroll = find('.queue__scroll');
+        list = find('[data-queue-list]');
         ctx.listen(root, 'click', click);
         ctx.listen(root, 'error', e => {
             if (e.target.tagName !== 'IMG' || !root.contains(e.target)) return;

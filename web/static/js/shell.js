@@ -1,6 +1,5 @@
 import { createMonetController } from './core/monet.js';
-import { attachSlidingPill, replayMotion } from './core/motion.js';
-import { isBiliQuery, isPlaylistQuery } from './sources/registry.js';
+import { replayMotion } from './core/motion.js';
 
 const themes = { auto: ['跟随系统', 'monitor'], light: ['浅色', 'sun'], dark: ['深色', 'moon'] };
 
@@ -27,9 +26,7 @@ export function bindAppearance(root, storage, signal, update) {
         theme.title = '主题为' + label + '，点击切换';
         theme.setAttribute('aria-label', theme.title);
         if (material) {
-            material.textContent = prefs.material === 'solid' ? '实色' : '磨砂';
-            material.setAttribute('aria-label', '磨砂材质');
-            material.setAttribute('aria-pressed', String(prefs.material === 'frosted'));
+            material.selected = prefs.material === 'frosted';
             material.title = '切换磨砂与实色';
         }
         if (motion) {
@@ -48,9 +45,11 @@ export function bindAppearance(root, storage, signal, update) {
     bind(theme, 'theme', current => ({ auto: 'light', light: 'dark', dark: 'auto' })[current], () => {
         replayMotion(theme?.querySelector('svg'), 'icon-pop');
     });
-    bind(material, 'material', current => current === 'frosted' ? 'solid' : 'frosted', () => {
+    material?.addEventListener('change', () => {
+        storage.set('material', material.selected ? 'frosted' : 'solid');
+        sync();
         replayMotion(material, 'mode-pop');
-    });
+    }, { signal });
     bind(motion, 'reducedMotion', current => !current, () => {
         replayMotion(motion?.querySelector('svg'), 'icon-pop');
     });
@@ -58,11 +57,6 @@ export function bindAppearance(root, storage, signal, update) {
     sync();
 }
 
-const sources = {
-    ncm: '搜索歌曲、歌手或粘贴链接',
-    playlist: '粘贴网易云歌单链接或 ID',
-    bili: '搜索视频、UP 主、BV 或链接'
-};
 const modes = [['arrow-right', '顺序播放'], ['repeat', '列表循环'], ['repeat-1', '单曲循环'], ['shuffle', '随机播放']];
 const connections = { connected: '已连接', waiting: '待连接', offline: '已离线', 'claim-expired': '认领过期' };
 const syncLabels = { idle: '尚未同步', syncing: '同步中', stale: '同步中断，显示上次数据', retrying: '正在重试同步', error: '同步失败' };
@@ -70,85 +64,85 @@ const action = name => '[data-shell-action="' + name + '"]';
 const show = (node, visible) => { node.hidden = node.inert = !visible; };
 const focus = node => node?.focus({ preventScroll: true });
 
+function emptySearch(requestId) {
+    return {
+        source: 'all', filter: 'all', query: '', page: 1, state: 'idle', resultType: null,
+        items: [], ncmItems: [], biliItems: [], playlist: null, biliVideo: null,
+        total: 0, hasMore: false, error: null, requestId
+    };
+}
+
 function bindSearch({ form, store, bus, sourceRegistry, signal, reveal, listen }) {
-    const input = form.querySelector('input');
-    const chips = form.querySelector('.source-switch');
+    const input = form.querySelector('[data-slot="search-input"]');
     const clearButton = form.querySelector(action('search-clear'));
     const state = () => store.get('search');
     const patch = values => store.update('search', s => ({ ...s, ...values }));
-    const empty = { state: 'idle', query: '', page: 1, resultType: null, error: null, items: [],
-        total: 0, hasMore: false, playlist: null, biliVideo: null };
     let timer, controller, composing = false;
 
     function render(s) {
-        if (!composing && input.value !== s.draft) input.value = s.draft;
-        input.placeholder = sources[s.source];
         form.setAttribute('aria-busy', String(s.state === 'loading'));
-        clearButton.hidden = !s.draft;
-        for (const btn of chips.querySelectorAll('button')) {
-            btn.setAttribute('aria-pressed', String(s.source === btn.dataset.source));
-        }
+        clearButton.hidden = !input.value;
     }
     function cancel() {
         clearTimeout(timer);
         controller?.abort();
     }
-    function reset(source, draft = '') {
+    function reset() {
         cancel();
-        patch({ ...empty, source, draft, requestId: state().requestId + 1 });
+        store.update('search', emptySearch(state().requestId + 1));
     }
-    function clear() {
-        reset(state().source);
-        focus(input);
+    function clear(options) {
+        composing = false;
+        input.value = '';
+        reset();
+        if (options?.focus !== false) {
+            reveal(true);
+            focus(input);
+        }
     }
     // The request belongs to the shell, so reloading a results renderer cannot cancel it.
-    async function resolve(query, source, page, requestId) {
+    async function resolve(query, page, requestId) {
         const local = controller = new AbortController();
         const current = () => !local.signal.aborted && !signal.aborted && requestId === state().requestId;
         try {
-            const adapter = await sourceRegistry.resolve(query, { selected: source, intent: 'search' });
-            if (!current()) return;
-            if (!adapter) throw new Error('暂无可用来源');
-            if (adapter.id !== source) patch({ source: adapter.id });
-            const result = await sourceRegistry.run(adapter.id, 'resolve', query, { page, pageSize: 10, signal: local.signal });
+            const result = await sourceRegistry.searchAll(query, { page, pageSize: 10, signal: local.signal });
             if (!current()) return;
             if (!result.ok) throw result.error;
             const model = result.value;
             const playlist = model.kind === 'collection' ? model : null;
             const biliVideo = model.kind === 'video' ? model : null;
             const items = model.items ?? model.children ?? [model];
-            const resultType = playlist ? 'ncm_playlist' : biliVideo ? 'bili_info' : adapter.id === 'bili' ? 'bili_search' : 'ncm';
-            patch({ items, playlist, biliVideo, resultType, total: items.length, hasMore: !!model.hasNext,
+            const resultType = model.kind === 'aggregated' ? 'aggregated' :
+                playlist ? 'ncm_playlist' : biliVideo ? 'bili_info' : 'ncm';
+            patch({ source: result.source, resultType, items, playlist, biliVideo,
+                ncmItems: model.ncmItems ?? [], biliItems: model.biliItems ?? [],
+                total: items.length, hasMore: !!model.hasNext,
                 state: items.length ? 'ready' : 'empty' });
         } catch (error) {
-            if (current()) patch({ state: 'error', error: error.message || '搜索失败' });
+            if (current()) patch({ state: 'error', error: error?.message || '搜索失败' });
         }
     }
-    function submit({ query: draft = input.value, source = state().source, page = 1 } = {}, debounce = false) {
-        if (composing || !Object.hasOwn(sources, source) || typeof draft !== 'string' || !Number.isInteger(page) || page < 1) return;
+    function submit({ query: draft = input.value, page = 1 } = {}, debounce = false) {
+        if (composing || typeof draft !== 'string' || !Number.isInteger(page) || page < 1) return;
         reveal(false);
+        if (input.value !== draft) input.value = draft;
         const query = draft.trim();
-        if (!query) return reset(source, draft);
+        if (!query) return reset();
         cancel();
-        // Explicit links take precedence over the selected source.
-        const song = /music\.163\.com\/(?:#\/)?song\b|(?:^|\/)song\/\d+/i.test(query);
-        const bili = isBiliQuery(query);
-        const playlist = isPlaylistQuery(query);
-        source = bili ? 'bili' : playlist ? 'playlist' : song ? 'ncm' : source;
+        const filter = query === state().query ? state().filter : 'all';
         const requestId = state().requestId + 1;
-        patch({ ...empty, draft, query, source, page, requestId, state: 'loading' });
-        const run = () => resolve(query, source, page, requestId);
+        store.update('search', { ...emptySearch(requestId), filter, query, page, state: 'loading' });
+        const run = () => resolve(query, page, requestId);
         if (debounce) timer = setTimeout(run, 300);
         else return run();
     }
-    function focusSource(payload) {
-        const source = payload?.source ?? payload ?? state().source;
-        if (!Object.hasOwn(sources, source)) return;
+    function focusSearch() {
         reveal(true);
-        if (source !== state().source) reset(source, input.value);
         focus(input);
         input.select();
     }
+    // Normalize the bootstrap slice before the search feature subscribes.
+    store.update('search', emptySearch(state().requestId));
     listen(form, 'submit', event => {
         event.preventDefault();
         if (!composing) return submit();
@@ -161,19 +155,13 @@ function bindSearch({ form, store, bus, sourceRegistry, signal, reveal, listen }
     listen(input, 'keydown', event => {
         if (event.key === 'Enter' && event.isComposing) event.preventDefault();
     });
-    listen(chips, 'click', event => {
-        const button = event.target.closest('button[data-source]');
-        if (!button) return;
-        submit({ source: button.dataset.source });
-        focus(input);
-    });
     listen(clearButton, 'click', clear);
     signal.addEventListener('abort', cancel, { once: true });
-    bus.on('search:focus', focusSource, { signal });
+    bus.on('search:focus', focusSearch, { signal });
     bus.on('search:submit', payload => submit(payload), { signal });
     bus.on('search:clear', clear, { signal });
     store.subscribe('search', s => s, render, { signal, immediate: true });
-    return { focusSource };
+    return { focusSearch };
 }
 
 function splitTrackTitle(raw) {
@@ -377,7 +365,16 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
     }, { signal });
     let search;
     let desktopSection = 'queue';
-    const pageOffsets = { room: 0, login: 0 };
+
+    function scrollPageToTop() {
+        // The room feature can replace its own scroller on reload.
+        const room = state().mode === 'room';
+        const page = slot(room ? 'room-page' : 'admin-page');
+        const scroller = room
+            ? page.querySelector('.stage__body') ?? page.querySelector('.pane-scroll') ?? page
+            : page;
+        scroller.scrollTop = 0;
+    }
 
     function resize() {
         const viewport = desktop.matches ? 'desktop' : mobile.matches ? 'mobile' : 'medium';
@@ -424,7 +421,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         patch({ mode: 'room', libraryOpen: false, appearanceOpen: false,
             searchOpen: mobile.matches && (selecting || form.contains(doc.activeElement)),
             ...(!desktop.matches && { activeSection: 'discover' }) });
-        main.scrollTop = 0;
+        scrollPageToTop();
     }
     function renderShell(s, previous) {
         const open = s.activeSection === 'queue';
@@ -434,12 +431,11 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
             searchOpen: s.searchOpen, appearanceOpen: s.appearanceOpen
         });
         if (previous?.mode !== s.mode) {
-            if (previous) pageOffsets[previous.mode] = main.scrollTop;
             for (const [mode, page] of [['room', slot('room-page')], ['login', slot('admin-page')]]) {
                 show(page, s.mode === mode);
                 if (s.mode === mode) replayMotion(page, 'page-enter');
             }
-            main.scrollTop = pageOffsets[s.mode];
+            scrollPageToTop();
         }
         for (const button of modeButtons) {
             button.setAttribute('aria-current', button.dataset.mode === s.mode ? 'page' : 'false');
@@ -461,24 +457,10 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         show(appearance, s.viewport === 'desktop' || s.appearanceOpen);
     }
 
-    function bindSourceNavigation(container) {
-        const selector = 'button';
-        const items = [...container.querySelectorAll(selector)];
-        attachSlidingPill(container, selector, button => button.getAttribute('aria-pressed') === 'true', { signal });
-        listen(container, 'keydown', event => {
-            const index = items.indexOf(event.target);
-            if (index < 0) return;
-            const next = { ArrowLeft: index - 1, ArrowRight: index + 1, ArrowUp: index - 1,
-                ArrowDown: index + 1, Home: 0, End: items.length - 1 }[event.key];
-            if (next === undefined) return;
-            event.preventDefault();
-            const button = items[(next + items.length) % items.length];
-            focus(button);
-        });
-    }
     function escape(event) {
         if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
-        if (slot('overlay-root').querySelector('dialog[open], [role="menu"]')) return;
+        if (slot('overlay-root').querySelector('md-dialog[open], md-menu[open]') ||
+            event.composedPath().some(node => node.matches?.('md-dialog, md-menu'))) return;
         const s = state();
         if (s.appearanceOpen) {
             patch({ appearanceOpen: false });
@@ -500,21 +482,26 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
             const unlocked = status === 'unlocked';
             for (const use of locks) {
                 use.setAttribute('href', unlocked ? '#i-lock-keyhole-open' : '#i-lock-keyhole');
-                use.closest('button').title = unlocked ? '登录管理，已解锁' : '登录管理，未解锁';
+                use.closest('[data-mode]').title = unlocked ? '登录管理，已解锁' : '登录管理，未解锁';
             }
         }, { signal, immediate: true });
         search = bindSearch({ form, store, bus, sourceRegistry, signal, reveal: revealSearch, listen });
         bindPlayer({ app, bar, store, api, overlays, queueCommands, signal, listen });
-        bindSourceNavigation(slot('source-switch'));
         for (const button of modeButtons) listen(button, 'click', () => {
-            setMode(button.dataset.mode === 'login' && state().mode !== 'login' ? 'login' : 'room');
+            if (button.dataset.mode === 'room') {
+                jumpToSection('discover');
+                bus.emit('search:clear', { focus: false });
+                scrollPageToTop();
+            } else {
+                setMode(state().mode === 'login' ? 'room' : 'login');
+            }
         });
         listen(libraryButton, 'click', () => state().libraryOpen ? closeLibrary() : openLibrary());
         listen(queueButton, 'click', () => state().activeSection === 'queue' ? closePanel() : openPanel());
         listen(appearanceButton, 'click', () => patch({ appearanceOpen: !state().appearanceOpen }));
         listen(searchButton, 'click', () => {
             if (state().searchOpen) patch({ searchOpen: false });
-            else search.focusSource();
+            else search.focusSearch();
         });
         listen(doc, 'pointerdown', event => {
             if (state().appearanceOpen && !appearance.contains(event.target) && !appearanceButton.contains(event.target)) {
@@ -546,8 +533,8 @@ export function createQrDisclosure(ctx, { label, lifetime, generate, check, stat
         <p class="qr-login__status" data-slot="qr-status" role="status"></p>
         <p class="field__hint" data-countdown></p>
         <div class="qr-login__actions button-group">
-            <button type="button" class="button button--tonal" data-refresh>刷新二维码</button>
-            <button type="button" class="button button--text" data-cancel>取消扫码</button>
+            <md-filled-tonal-button type="button" data-refresh>刷新二维码</md-filled-tonal-button>
+            <md-text-button type="button" data-cancel>取消扫码</md-text-button>
         </div>
     </div>`;
     const frame = section.querySelector('.qr-login__frame');

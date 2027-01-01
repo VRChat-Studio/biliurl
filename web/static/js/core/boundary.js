@@ -48,7 +48,7 @@ export class FeatureBoundary {
         };
         element('h3', 'title', this.title);
         element('p', 'desc', this.description);
-        const retry = element('button', 'btn', '重新加载模块');
+        const retry = element('md-filled-tonal-button', 'btn', '重新加载模块');
         retry.type = 'button';
         retry.addEventListener('click', () => this.reload(), { once: true });
         this.root.replaceChildren(card);

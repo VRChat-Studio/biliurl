@@ -1,10 +1,11 @@
 import { escapeHtml as esc, safeImageUrl } from '../core/dom.js';
 import { reducedMotion } from '../core/motion.js';
 
-const icon = name => `<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-${name}"></use></svg>`;
-const sources = { ncm: '网易云', playlist: '歌单', bili: 'B站' };
-const labels = { play_next: '插播', play_now: '立即播放', mv_append: 'MV 入队', mv_play_now: '播放 MV' };
-const actionIcons = { play_next: 'skip-forward', play_now: 'play', mv_append: 'plus', mv_play_now: 'video' };
+const icon = (name, slotted = false) => `<svg class="icon" ${slotted ? 'slot="icon" ' : ''}aria-hidden="true" focusable="false"><use href="#i-${name}"></use></svg>`;
+const sources = { all: '全部', ncm: '网易云', playlist: '歌单', bili: 'B站' };
+const itemSource = item => item.source === 'bili' || item.bvid ? 'bili' : 'ncm';
+const labels = { play_next: '插播', mv_append: 'MV 入队', mv_play_now: '播放 MV' };
+const actionIcons = { play_next: 'skip-forward', mv_append: 'plus', mv_play_now: 'video' };
 const badgeLabels = { unblock: '解灰', vip: 'VIP', mv: 'MV', lossless: '无损' };
 const recentKey = 'vrc_recent_tracks';
 const show = (node, visible) => { node.hidden = node.inert = !visible; };
@@ -64,11 +65,20 @@ function image(url, video = false) {
 function badges(item) {
     if (item.kind === 'page') return `<span class="badge" data-kind="page">P${Number(item.page)}</span>` +
         (item.isDefault ? '<span class="badge">默认分P</span>' : '');
-    const source = item.bvid ? 'B站' : item.source === 'ncm_mv' ? '网易云 MV' : '网易云';
+    const source = item.source === 'ncm_mv' ? '网易云 MV' : sources[itemSource(item)];
     return `<span class="badge" data-kind="source">${source}</span>` +
         (item.bili_page > 1 ? `<span class="badge" data-kind="page">P${Number(item.bili_page)}</span>` : '') +
         (item.badges ?? []).filter(key => Object.hasOwn(badgeLabels, key))
             .map(key => `<span class="badge" data-kind="${esc(key)}">${badgeLabels[key]}</span>`).join('');
+}
+
+function rowActions(item) {
+    const title = esc(item.title || '第 ' + item.page + ' 集');
+    return `<div class="media-row__actions">
+        <md-icon-button class="media-row__primary" data-action="append" aria-label="加入队列 ${title}" title="加入队列">${icon('plus')}</md-icon-button>
+        <md-icon-button class="media-row__play" data-action="play_now" aria-label="立即播放 ${title}" title="立即播放">${icon('play')}</md-icon-button>
+        <md-icon-button class="media-row__overflow" data-action="more" aria-label="更多操作 ${title}" title="更多操作" aria-haspopup="menu" aria-expanded="false">${icon('ellipsis')}</md-icon-button>
+    </div>`;
 }
 
 function row(item, index) {
@@ -84,10 +94,8 @@ function row(item, index) {
             <div class="media-row__badges">${badges(item)}</div>
         </div>
         <span class="media-row__duration" data-numeric>${duration(item.durationMs)}</span>
-        <div class="media-row__actions">
-            <button class="icon-button media-row__primary" data-action="append" aria-label="加入队列" title="加入队列">${icon('plus')}</button>
-            <button class="icon-button media-row__overflow" data-action="more" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">${icon('ellipsis')}</button>
-        </div></li>`;
+        ${rowActions(item)}
+    </li>`;
 }
 
 function hotRow(item, index) {
@@ -100,10 +108,7 @@ function hotRow(item, index) {
             <div class="media-row__meta">${esc(detail)}</div>
         </div>
         <div class="media-row__badges">${badges(item)}</div>
-        <div class="media-row__actions">
-            <button class="icon-button" data-action="append" aria-label="加入队列 ${esc(item.title)}" title="加入队列">${icon('plus')}</button>
-            <button class="icon-button" data-action="play_now" aria-label="立即播放 ${esc(item.title)}" title="立即播放">${icon('play')}</button>
-        </div>
+        ${rowActions(item)}
     </li>`;
 }
 
@@ -122,11 +127,11 @@ function hero(s) {
             <h3 class="collection-hero__title" title="${esc(model.title)}">${esc(model.title)}</h3>
             <p class="collection-hero__meta">${esc(details.filter(Boolean).join(' · '))}</p>
             <div class="collection-hero__actions">
-                <button class="fab fab--large collection-hero__play" data-action="${video ? 'play_now' : 'replace'}"
-                    title="${play}" aria-label="${play}" ${disabled}>${icon('play')}</button>
-                <button class="button button--tonal" data-action="${video ? 'append_all' : 'import'}" ${disabled}>
-                    ${icon('plus')}${video ? (model.children.length > 1 ? '全部分P加入队列' : '加入队列') : '整单加入队列'}
-                </button>
+                <md-filled-icon-button class="collection-hero__play" data-action="${video ? 'play_now' : 'replace'}"
+                    title="${play}" aria-label="${play}" ${disabled}>${icon('play')}</md-filled-icon-button>
+                <md-filled-tonal-button data-action="${video ? 'append_all' : 'import'}" ${disabled}>
+                    ${icon('plus', true)}${video ? (model.children.length > 1 ? '全部分P加入队列' : '加入队列') : '整单加入队列'}
+                </md-filled-tonal-button>
             </div>
         </div>
     </section>`;
@@ -183,30 +188,34 @@ export function createFeature(ctx) {
         picUrl: item.sourceData?.pic_url || item.picUrl || item.pic_url || item.cover,
         source: item.source, size: '320y320'
     });
-    let home, results, rendered, linkForm, linkInput;
-    let ordering = false;
-    let clickMode = 'append';
+    let home, results, scroll, filters, rendered, renderedFilter;
+    let activeFilter = 'all';
+    let visibleItems = [];
     let recent = readRecent(storage);
     let hot;
 
     function capacity() {
         const atLimit = full();
-        const submit = linkForm.querySelector('[type="submit"]');
-        const append = clickMode === 'append';
-        submit.disabled = ordering || (append && atLimit);
-        submit.textContent = ordering ? '提交中…' : append ? '解析并加入' : '解析并播放';
+        const collection = state().playlist ?? state().biliVideo;
         for (const button of root.querySelectorAll('[data-action="append"], [data-action="import"], [data-action="append_all"]')) {
-            button.disabled = atLimit || (button.dataset.action !== 'append' && !state().items.length);
+            button.disabled = atLimit || (button.dataset.action !== 'append' && !collection?.children.length);
+        }
+        for (const card of home.querySelectorAll('.track-card')) {
+            card.tabIndex = atLimit ? -1 : 0;
+            card.querySelector('md-ripple').disabled = atLimit;
         }
     }
 
     function recentCards(items) {
         return `<div class="shelf-grid">${items.map((item, index) => `
-            <article class="track-card" data-shelf="recent" data-index="${index}" data-media="${item.bvid ? 'video' : 'audio'}">
+            <article class="track-card" data-shelf="recent" data-index="${index}" data-media="${item.bvid ? 'video' : 'audio'}"
+                aria-label="加入队列 ${esc(item.title)}" aria-keyshortcuts="Enter Space">
+                <md-ripple></md-ripple>
+                <md-focus-ring inset></md-focus-ring>
                 <div class="track-card__cover">
                     ${image(cover(item), !!item.bvid)}
-                    <button class="fab track-card__play" data-action="play_now" aria-label="立即播放 ${esc(item.title)}" title="立即播放">${icon('play')}</button>
-                    <button class="icon-button track-card__add" data-action="append" aria-label="加入队列 ${esc(item.title)}" title="加入队列">${icon('plus')}</button>
+                    <md-filled-icon-button class="track-card__play" data-action="play_now" aria-label="立即播放 ${esc(item.title)}" title="立即播放">${icon('play')}</md-filled-icon-button>
+                    <md-filled-tonal-icon-button class="track-card__add" data-action="append" aria-label="加入队列 ${esc(item.title)}" title="加入队列">${icon('plus')}</md-filled-tonal-icon-button>
                 </div>
                 <div class="track-card__body">
                     <div class="track-card__title" title="${esc(item.title)}">${esc(splitTrackTitle(item.title).main)}</div>
@@ -222,7 +231,7 @@ export function createFeature(ctx) {
         const section = find('[data-slot="recent-tracks"]');
         section.innerHTML = `<header class="shelf__header">
             <h3 class="shelf__title">最近常点</h3>
-            ${recent.length ? '<button class="button button--text" data-action="clear-recent">清空记录</button>' : ''}
+            ${recent.length ? '<md-text-button data-action="clear-recent">清空记录</md-text-button>' : ''}
             </header>${recent.length ? recentCards(recent.slice(0, 4)) : '<p class="field__hint">点播后，常听的曲目会显示在这里。</p>'}`;
         capacity();
     }
@@ -256,6 +265,7 @@ export function createFeature(ctx) {
         hot = [];
         const section = find('[data-slot="hot-tracks"]');
         section.setAttribute('aria-busy', 'true');
+        section.innerHTML = '<md-linear-progress indeterminate aria-label="正在加载热门曲目"></md-linear-progress>';
         try {
             const result = await registry.run('ncm', 'resolve', '热门', { page: 1, pageSize: 4, signal });
             if (signal.aborted) return;
@@ -264,64 +274,51 @@ export function createFeature(ctx) {
         if (signal.aborted) return;
         section.setAttribute('aria-busy', 'false');
         section.innerHTML = hot.length ? `<ol class="media-list">${hot.map(hotRow).join('')}</ol>` :
-            '<p class="field__hint">暂无热门曲目 <button class="button button--text" data-action="retry-hot">重试</button></p>';
+            '<p class="field__hint">暂无热门曲目 <md-text-button data-action="retry-hot">重试</md-text-button></p>';
         capacity();
     }
 
-    function toggleLink(open) {
-        show(linkForm, open);
-        const button = find('[data-action="link"]');
-        button.setAttribute('aria-expanded', String(open));
-        (open ? linkInput : button).focus({ preventScroll: true });
-    }
-
-    async function submitLink(event) {
-        event.preventDefault();
-        const value = linkInput.value.trim();
-        if (!value) return linkInput.focus();
-        if (ordering || (full() && clickMode === 'append')) return;
-        ordering = true;
-        capacity();
-        try {
-            const data = await commands.quickOrder(value, clickMode, { signal });
-            if (data && !signal.aborted && linkInput.value.trim() === value) {
-                linkInput.value = '';
-                if (!linkForm.hidden) toggleLink(false);
-            }
-        } finally {
-            ordering = false;
-            if (!signal.aborted) capacity();
+    function filterItems(s) {
+        const aggregated = s.resultType === 'aggregated';
+        show(filters, aggregated);
+        if (!aggregated) return s.items;
+        const counts = { all: s.items.length, ncm: 0, bili: 0 };
+        for (const item of s.items) counts[itemSource(item)]++;
+        for (const chip of filters.children) {
+            const key = chip.dataset.filter;
+            chip.setAttribute('label', `${sources[key]} (${counts[key]})`);
+            chip.selected = key === activeFilter;
         }
-    }
-
-    function modes() {
-        return `<div class="button-group click-modes" role="group" aria-label="点击曲目时">
-            ${[['append', '直接加入', 'plus'], ['play_now', '直接播放', 'play']].map(([mode, label, symbol]) =>
-                `<button class="button mode-chip ${mode === clickMode ? 'button--tonal' : 'button--outlined'}" data-click-mode="${mode}"
-                    aria-pressed="${mode === clickMode}">${icon(symbol)}${label}</button>`).join('')}
-        </div>`;
+        return activeFilter === 'all' ? s.items : s.items.filter(item => itemSource(item) === activeFilter);
     }
 
     function resultBody(s) {
-        if (s.state === 'loading') return '<div class="skeleton skeleton--row" aria-hidden="true"></div>'.repeat(4);
+        if (s.state === 'loading') return '<md-linear-progress indeterminate aria-label="正在搜索或解析"></md-linear-progress>';
         const collection = s.playlist || s.biliVideo;
         const heading = collection ? hero(s) : '';
         if (s.state !== 'ready' || !s.items.length) {
             const message = s.error || (s.playlist ? (s.playlist.trackCount ? '未获取到歌单曲目' : '歌单为空') : '未找到相关结果');
             return `${heading}<div class="empty-state" data-kind="${s.state === 'error' ? 'error' : 'empty'}">
-                <p>${esc(message)}</p><button class="button button--outlined" data-action="retry">重新尝试</button></div>`;
+                <p>${esc(message)}</p><md-outlined-button data-action="retry">重新尝试</md-outlined-button></div>`;
         }
+        if (!visibleItems.length) return '<div class="empty-state" data-kind="empty"><p>该来源本页暂无结果，请切换筛选。</p></div>';
         return `${heading}
             <section class="track-table">
                 <header class="track-table__header" aria-hidden="true"><span>#</span><span>${s.biliVideo ? '分P 选集' : '标题'}</span><span>时长</span><span></span></header>
-                <ol class="media-list${s.biliVideo ? ' episode-list' : ''}">${s.items.map(row).join('')}</ol>
+                <md-divider></md-divider>
+                <ol class="media-list${s.biliVideo ? ' episode-list' : ''}">${visibleItems.map(row).join('')}</ol>
             </section>`;
     }
 
     function render() {
         const s = state();
-        if (s === rendered) return;
+        const newRequest = s.requestId !== rendered?.requestId;
+        if (newRequest || s.resultType !== 'aggregated') activeFilter = 'all';
+        if (s === rendered && activeFilter === renderedFilter) return;
+        if (newRequest || activeFilter !== renderedFilter) scroll.scrollTop = 0;
         rendered = s;
+        renderedFilter = activeFilter;
+        visibleItems = filterItems(s);
         const idle = s.state === 'idle';
         show(home, idle);
         show(results, !idle);
@@ -329,8 +326,8 @@ export function createFeature(ctx) {
         results.dataset.resultType = s.resultType ?? '';
         results.setAttribute('aria-busy', String(s.state === 'loading'));
         const count = s.state === 'loading' ? '正在搜索或解析' : s.state === 'error' ? '搜索失败' :
-            s.biliVideo ? s.total + ' 个分P' : s.playlist ? '歌单 ' + s.total + ' 首' : '本页 ' + s.total + ' 项';
-        find('[data-slot="search-summary"]').textContent = idle ? '当前音源：' + sources[s.source] : count;
+            s.biliVideo ? s.total + ' 个分P' : s.playlist ? '歌单 ' + s.total + ' 首' : '本页 ' + visibleItems.length + ' 项';
+        find('[data-slot="search-summary"]').textContent = idle ? '当前音源：' + (sources[s.source] ?? sources.all) : count;
         show(find('[data-action="clear"]'), !idle);
         if (idle) {
             results.replaceChildren();
@@ -339,8 +336,8 @@ export function createFeature(ctx) {
         }
         results.innerHTML = `${resultBody(s)}
             ${(s.hasMore || s.page > 1) && s.state !== 'loading' ?
-                `<div class="pagination"><button class="button button--outlined" data-action="prev" ${s.page <= 1 ? 'disabled' : ''}>上一页</button>
-                第 ${esc(s.page)} 页<button class="button button--outlined" data-action="next" ${!s.hasMore ? 'disabled' : ''}>下一页</button></div>` : ''}`;
+                `<div class="pagination"><md-outlined-button data-action="prev" ${s.page <= 1 ? 'disabled' : ''}>上一页</md-outlined-button>
+                第 ${esc(s.page)} 页<md-outlined-button data-action="next" ${!s.hasMore ? 'disabled' : ''}>下一页</md-outlined-button></div>` : ''}`;
         capacity();
         // Offset the existing CSS keyframes without generating style attributes.
         if (!reducedMotion() && !store.get('shell').reducedMotion) {
@@ -371,25 +368,19 @@ export function createFeature(ctx) {
     }
 
     async function click(event) {
-        const button = event.target.closest('button');
-        if (button?.disabled) return;
+        const button = event.target.closest('[data-action], [data-query], [data-filter]');
+        if (button?.disabled || event.target.closest('[inert]')) return;
         const s = state();
         if (button?.dataset.query) return emit('search:submit', { source: 'ncm', query: button.dataset.query, page: 1 });
-        if (button?.dataset.clickMode) {
-            clickMode = button.dataset.clickMode;
-            for (const chip of root.querySelectorAll('[data-click-mode]')) {
-                const active = chip.dataset.clickMode === clickMode;
-                chip.setAttribute('aria-pressed', String(active));
-                chip.classList.toggle('button--tonal', active);
-                chip.classList.toggle('button--outlined', !active);
-            }
-            capacity();
-            return;
+        if (button?.dataset.filter) {
+            if (s.resultType !== 'aggregated') return;
+            // Filter chips toggle themselves. A second click must keep one source selected.
+            button.selected = true;
+            activeFilter = button.dataset.filter;
+            return render();
         }
         let action = button?.dataset.action;
         if (action === 'clear-recent') return saveRecent([]);
-        if (action === 'link') return toggleLink(linkForm.hidden);
-        if (action === 'close-link') return toggleLink(false);
         if (action === 'retry-hot') {
             hot = null;
             return loadHot();
@@ -410,64 +401,66 @@ export function createFeature(ctx) {
         const node = event.target.closest('[data-index]');
         if (!node) return;
         const { shelf, index } = node.dataset;
-        const item = (shelf === 'recent' ? recent : shelf === 'hot' ? hot : s.items)[Number(index)];
+        const currentItem = () => (shelf === 'recent' ? recent : shelf === 'hot' ? hot : visibleItems)?.[Number(index)];
+        const item = currentItem();
         if (!item) return;
-        if (!action) action = clickMode;
+        action ??= 'append';
         if (shelf === 'recent') return replay(item, action);
-        if (shelf === 'hot') return order('ncm', item, action);
         if (action === 'more') {
-            const actions = Object.entries(labels).filter(([id]) => item.actions.includes(id))
+            const filter = activeFilter;
+            const actions = Object.entries(labels).filter(([id]) => item.actions?.includes(id))
                 .map(([id, label]) => ({ id, label, icon: actionIcons[id], disabled: id === 'mv_append' && full() }));
             if (item.kind === 'video') actions.push({ id: 'pages', label: '查看分P', icon: 'list-music' });
+            if (!actions.length) return;
             action = await overlays.popover.open(button, actions, { signal });
-            if (!action || signal.aborted || s.requestId !== state().requestId || item !== state().items[index]) return;
+            if (!action || signal.aborted || s.requestId !== state().requestId || filter !== activeFilter ||
+                !root.contains(node) || item !== currentItem()) return;
             if (action === 'pages') return emit('search:submit', { source: 'bili', query: item.bvid, page: 1 });
         }
+        if (shelf === 'hot') return order('ncm', item, action);
         if (s.biliVideo) return order('bili', s.biliVideo, action, item);
-        return order(s.playlist ? 'playlist' : item.bvid ? 'bili' : 'ncm', item, action);
+        return order(s.playlist ? 'playlist' : itemSource(item), item, action);
     }
 
     function mount() {
-        root.innerHTML = `<section class="search">
-            <div class="search-toolbar">
-                <div class="search-toolbar__actions">
-                    ${modes()}
-                    <button class="button button--outlined mode-chip" data-action="link" aria-controls="link-order" aria-expanded="false">
-                        ${icon('link')}链接点歌
-                    </button>
+        root.innerHTML = `<section class="stage-pane search">
+            <header class="pane-header stage__header">
+                <div class="stage__heading">
+                    <h2 class="pane-header__title" data-slot="stage-title">探索与点歌</h2>
+                    <span class="pane-header__meta" data-slot="search-summary" role="status"></span>
                 </div>
-                <div class="search-toolbar__summary">
-                    <span data-slot="search-summary" role="status"></span>
-                    <button class="button button--text" data-action="clear" hidden>清空结果</button>
+                <div class="stage__header-end">
+                    <md-chip-set class="source-filter-chips" data-slot="source-filters" aria-label="筛选搜索来源" hidden inert>
+                        <md-filter-chip data-filter="all"></md-filter-chip>
+                        <md-filter-chip data-filter="ncm"></md-filter-chip>
+                        <md-filter-chip data-filter="bili"></md-filter-chip>
+                    </md-chip-set>
+                    <md-text-button data-action="clear" hidden>返回主页</md-text-button>
                 </div>
+            </header>
+            <md-divider></md-divider>
+            <div class="pane-scroll stage__body">
+                <div class="discovery-home">
+                    <section class="home-shelf shelf" data-slot="recent-tracks"></section>
+                    <section class="home-shelf shelf">
+                        <header class="shelf__header"><h3 class="shelf__title">热门点歌</h3>
+                            <md-text-button data-query="热门">查看更多</md-text-button></header>
+                        <div data-slot="hot-tracks"></div>
+                    </section>
+                </div>
+                <section class="search-results" data-slot="search-results" hidden inert></section>
             </div>
-            <form id="link-order" class="link-order" hidden inert>
-                <input class="field__control" aria-label="点歌链接或 ID" placeholder="粘贴歌曲链接、歌单 ID 或 BV 号" autocomplete="off" required>
-                <button class="button button--filled" type="submit">解析并加入</button>
-                <button class="icon-button" type="button" data-action="close-link" aria-label="收起链接点歌">${icon('x')}</button>
-            </form>
-            <div class="discovery-home">
-                <section class="home-shelf shelf" data-slot="recent-tracks"></section>
-                <section class="home-shelf shelf">
-                    <header class="shelf__header"><h3 class="shelf__title">热门点歌</h3>
-                        <button class="button button--text" data-query="热门">查看更多</button></header>
-                    <div data-slot="hot-tracks"><div class="skeleton skeleton--row" aria-hidden="true"></div></div>
-                </section>
-            </div>
-            <section class="search-results" data-slot="search-results" hidden inert></section>
         </section>`;
+        scroll = find('.stage__body');
+        filters = find('[data-slot="source-filters"]');
         home = find('.discovery-home');
         results = find('.search-results');
-        linkForm = find('#link-order');
-        linkInput = linkForm.querySelector('input');
-        ctx.listen(linkForm, 'submit', submitLink);
-        ctx.listen(linkForm, 'keydown', event => {
-            if (event.key === 'Escape' && !event.isComposing) {
-                event.preventDefault();
-                toggleLink(false);
-            }
-        });
         ctx.listen(root, 'click', click);
+        ctx.listen(home, 'keydown', event => {
+            if (!event.target.matches('.track-card') || event.isComposing || !['Enter', ' '].includes(event.key)) return;
+            event.preventDefault();
+            if (!event.repeat) event.target.click();
+        });
         ctx.listen(root, 'error', event => {
             const img = event.target;
             if (img.tagName !== 'IMG' || !root.contains(img)) return;
@@ -478,7 +471,6 @@ export function createFeature(ctx) {
         ctx.subscribe('search', s => s, render);
         ctx.subscribe('room', s => s.snapshot?.queue.length, capacity);
         renderRecent();
-        capacity();
     }
     return { mount, render };
 }

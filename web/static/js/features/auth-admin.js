@@ -47,7 +47,7 @@ export function createFeature(ctx) {
     async function change(event) {
         event.preventDefault();
         const form = event.currentTarget;
-        const button = form.querySelector('button');
+        const button = form.querySelector('md-filled-button[type="submit"]');
         if (button.disabled || admin().status !== 'unlocked') return;
         const currentPassword = find('#current-password').value.trim();
         const newPassword = find('#new-password').value.trim();
@@ -83,32 +83,36 @@ export function createFeature(ctx) {
                 <h2>登录管理</h2>
                 <p class="field__hint">输入管理密码即可管理音源账号。VR 点歌无需验证。</p>
                 <form class="admin-lock__form" method="post">
-                    <label class="field" for="admin-password">管理密码
-                        <input class="field__control" type="password" id="admin-password" autocomplete="current-password" aria-describedby="admin-error">
-                    </label>
+                    <md-outlined-text-field type="password" id="admin-password" label="管理密码"
+                        autocomplete="current-password" aria-describedby="admin-error"></md-outlined-text-field>
                     <p id="admin-error" class="admin-lock__error" data-slot="admin-unlock-error" role="alert"></p>
-                    <button type="submit" class="button button--filled" data-unlock>解锁登录管理</button>
+                    <md-filled-button type="submit" data-unlock>解锁登录管理</md-filled-button>
                 </form>
             </section>
             <div data-privileged hidden inert>
                 <header class="admin-toolbar" data-slot="admin-toolbar">
                     <h2>账号与安全</h2>
-                    <button class="button button--outlined" type="button" data-logout>
-                        <svg class="icon" aria-hidden="true"><use href="#i-log-out"/></svg>退出管理
-                    </button>
+                    <md-outlined-button type="button" data-logout>
+                        <svg slot="icon" class="icon" aria-hidden="true"><use href="#i-log-out"/></svg>退出管理
+                    </md-outlined-button>
                 </header>
                 <section class="password-change disclosure panel" data-slot="password-change" data-open="false">
                     <button class="disclosure__trigger" aria-controls="password-content" aria-expanded="false" type="button">
-                        修改管理密码<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+                        <md-ripple></md-ripple>
+                        <md-focus-ring></md-focus-ring>
+                        修改管理密码<svg slot="icon" class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg>
                     </button>
                     <div class="disclosure__content" id="password-content" data-open="false" hidden inert>
                         <div>
                             <form class="password-change__body" method="post">
-                                <label class="field">当前密码<input id="current-password" class="field__control" type="password" autocomplete="current-password"></label>
-                                <label class="field">新密码（至少 6 位）<input id="new-password" class="field__control" type="password" autocomplete="new-password"></label>
-                                <label class="field">确认新密码<input id="repeat-password" class="field__control" type="password" autocomplete="new-password"></label>
+                                <md-outlined-text-field type="password" id="current-password" label="当前密码"
+                                    autocomplete="current-password"></md-outlined-text-field>
+                                <md-outlined-text-field type="password" id="new-password" label="新密码（至少 6 位）"
+                                    autocomplete="new-password"></md-outlined-text-field>
+                                <md-outlined-text-field type="password" id="repeat-password" label="确认新密码"
+                                    autocomplete="new-password"></md-outlined-text-field>
                                 <p class="pwd-change-result" data-tone="error" role="alert"></p>
-                                <button class="button button--filled" type="submit">保存新密码</button>
+                                <md-filled-button type="submit">保存新密码</md-filled-button>
                             </form>
                         </div>
                     </div>
@@ -119,6 +123,15 @@ export function createFeature(ctx) {
             confirmation?.abort();
             root.querySelector('[data-privileged]')?.remove();
         });
+        for (const form of root.querySelectorAll('form')) {
+            const button = form.querySelector('md-filled-button[type="submit"]');
+            ctx.listen(form, 'keydown', event => {
+                if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented ||
+                    !event.target.matches('md-outlined-text-field')) return;
+                event.preventDefault();
+                if (!event.repeat && !event.target.disabled && !button.disabled) form.requestSubmit();
+            });
+        }
         ctx.listen(find('.admin-lock__form'), 'submit', async event => {
             event.preventDefault();
             const input = find('#admin-password');

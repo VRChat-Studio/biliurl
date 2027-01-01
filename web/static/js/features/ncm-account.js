@@ -1,11 +1,11 @@
 import { createQrDisclosure } from '../shell.js';
 import { safeImageUrl } from '../core/dom.js';
-import { attachSlidingPill } from '../core/motion.js';
 
 export function createFeature(ctx) {
     const { store, signal, root, overlays, sessionStorage } = ctx;
     const api = ctx.api.ncmAccount;
     const find = selector => root.querySelector(selector);
+    const methods = () => root.querySelectorAll('md-filter-chip[data-method]');
     const account = () => store.get('ncmAccount');
     const epoch = store.get('admin').epoch;
     const active = () => !signal.aborted && store.get('admin').epoch === epoch &&
@@ -77,7 +77,7 @@ export function createFeature(ctx) {
     }
 
     function phone(form) {
-        const value = form.querySelector('input[type="tel"]').value.trim();
+        const value = form.querySelector('md-outlined-text-field[type="tel"]').value.trim();
         if (/^\d{11}$/.test(value)) return value;
         toast('请输入有效的 11 位手机号', 'error');
     }
@@ -102,9 +102,14 @@ export function createFeature(ctx) {
         }
     }
 
+    function setBusy(button, pending) {
+        busy = button.disabled = pending;
+        for (const chip of methods()) chip.disabled = pending;
+    }
+
     async function submit(button, action, message, form) {
         if (busy || !active()) return;
-        busy = button.disabled = true;
+        setBusy(button, true);
         serial++;
         qr.close();
         try {
@@ -124,15 +129,15 @@ export function createFeature(ctx) {
             toast(error.status === 404 ? '未找到可刷新的网易云 Cookie' : error.message, 'error');
             if (error.status === 404) await info();
         } finally {
-            busy = false;
-            if (active()) button.disabled = false;
+            if (active()) setBusy(button, false);
         }
     }
 
     function login(event) {
         event.preventDefault();
         const form = event.currentTarget;
-        const button = form.querySelector('[type="submit"]');
+        const button = form.querySelector('md-filled-button[type="submit"]');
+        if (busy || button.disabled || !active()) return;
         const value = form.querySelector('[data-value]').value.trim();
         if (form.dataset.slot === 'cookie-login') {
             if (value.length < 10) return toast('请输入有效的 Cookie 字符串', 'error');
@@ -149,11 +154,7 @@ export function createFeature(ctx) {
     function select(method) {
         if (busy) return;
         if (method !== 'qr') qr.close();
-        for (const button of root.querySelectorAll('[data-method]')) {
-            if (button.dataset.method !== 'qr') {
-                button.setAttribute('aria-pressed', String(button.dataset.method === method));
-            }
-        }
+        for (const chip of methods()) chip.selected = chip.dataset.method === method;
         for (const form of root.querySelectorAll('form')) {
             form.hidden = form.inert = form.dataset.slot !== method + '-login';
         }
@@ -168,8 +169,8 @@ export function createFeature(ctx) {
             <header class="account-section__header">
                 <h2>网易云音乐</h2>
                 <div class="button-group">
-                    <button class="button button--text" type="button" data-cookie>刷新 Cookie</button>
-                    <button class="button button--tonal button--danger" type="button" data-logout hidden>退出网易云</button>
+                    <md-text-button type="button" data-cookie>刷新 Cookie</md-text-button>
+                    <md-filled-tonal-button type="button" class="button--danger" data-logout hidden>退出网易云</md-filled-tonal-button>
                 </div>
             </header>
             <p class="account-status" data-slot="account-status" role="status"></p>
@@ -180,29 +181,29 @@ export function createFeature(ctx) {
                     <span class="account-row__meta"></span>
                 </div>
             </div>
-            <button type="button" class="button button--outlined" data-retry hidden>重试</button>
-            <div class="login-methods segmented-control" data-slot="login-methods" role="group" aria-label="网易云登录方式">
-                <button type="button" class="segmented-control__item" data-method="qr" data-qr-trigger aria-controls="ncm-qr">扫码</button>
-                <button type="button" class="segmented-control__item" data-method="sms">短信</button>
-                <button type="button" class="segmented-control__item" data-method="password">密码</button>
-                <button type="button" class="segmented-control__item" data-method="cookie">Cookie</button>
-            </div>
+            <md-outlined-button type="button" data-retry hidden>重试</md-outlined-button>
+            <md-chip-set class="login-methods" data-slot="login-methods" aria-label="网易云登录方式">
+                <md-filter-chip label="扫码" data-method="qr" data-qr-trigger aria-controls="ncm-qr"></md-filter-chip>
+                <md-filter-chip label="短信" data-method="sms" aria-controls="ncm-sms"></md-filter-chip>
+                <md-filter-chip label="密码" data-method="password" aria-controls="ncm-password"></md-filter-chip>
+                <md-filter-chip label="Cookie" data-method="cookie" aria-controls="ncm-cookie"></md-filter-chip>
+            </md-chip-set>
             <div class="qr-login" id="ncm-qr" data-slot="qr-login" data-open="false" inert></div>
             <form class="login-form login-form--sms" id="ncm-sms" data-slot="sms-login" method="post" hidden inert>
-                <label class="field">手机号<input class="field__control" type="tel" maxlength="11" inputmode="numeric" autocomplete="tel"></label>
-                <label class="field">短信验证码<input class="field__control" data-value maxlength="6" inputmode="numeric" autocomplete="one-time-code"></label>
-                <button type="button" class="button button--tonal" data-send>发送验证码</button>
-                <button type="submit" class="button button--filled">短信登录</button>
+                <md-outlined-text-field label="手机号" type="tel" maxlength="11" inputmode="numeric" autocomplete="tel"></md-outlined-text-field>
+                <md-outlined-text-field label="短信验证码" data-value maxlength="6" inputmode="numeric" autocomplete="one-time-code"></md-outlined-text-field>
+                <md-filled-tonal-button type="button" data-send>发送验证码</md-filled-tonal-button>
+                <md-filled-button type="submit">短信登录</md-filled-button>
             </form>
             <form class="login-form login-form--password" id="ncm-password" data-slot="password-login" method="post" hidden inert>
-                <label class="field">手机号<input class="field__control" type="tel" maxlength="11" inputmode="numeric" autocomplete="username"></label>
-                <label class="field">网易云密码<input class="field__control" type="password" data-value autocomplete="current-password"></label>
-                <button type="submit" class="button button--filled">密码登录</button>
+                <md-outlined-text-field label="手机号" type="tel" maxlength="11" inputmode="numeric" autocomplete="username"></md-outlined-text-field>
+                <md-outlined-text-field label="网易云密码" type="password" data-value autocomplete="current-password"></md-outlined-text-field>
+                <md-filled-button type="submit">密码登录</md-filled-button>
             </form>
             <form class="login-form login-form--cookie" id="ncm-cookie" data-slot="cookie-login" method="post" hidden inert>
-                <label class="field">完整的网易云 Cookie<textarea class="field__control" data-value autocomplete="off" spellcheck="false"></textarea></label>
-                <p class="field__hint">从浏览器开发者工具复制 Cookie，导入后立即刷新服务端缓存。</p>
-                <button type="submit" class="button button--filled">导入 Cookie</button>
+                <md-outlined-text-field label="完整的网易云 Cookie" type="textarea" rows="4" data-value autocomplete="off"
+                    spellcheck="false" supporting-text="从浏览器开发者工具复制 Cookie，导入后立即刷新服务端缓存。"></md-outlined-text-field>
+                <md-filled-button type="submit">导入 Cookie</md-filled-button>
             </form>`;
         qr = createQrDisclosure(ctx, {
             label: '网易云音乐', lifetime: 120000,
@@ -216,14 +217,23 @@ export function createFeature(ctx) {
         });
         ctx.subscribe('ncmAccount', s => s, ctx.requestRender);
         ctx.listen(find('.account-row__avatar'), 'error', event => { event.currentTarget.hidden = true; });
-        attachSlidingPill(find('.login-methods'), '[data-method]',
-            button => button.getAttribute('aria-pressed') === 'true', { signal });
-        for (const button of root.querySelectorAll('[data-method]')) {
-            button.setAttribute('aria-controls', 'ncm-' + button.dataset.method);
-            button.setAttribute('aria-pressed', 'false');
-            ctx.listen(button, 'click', () => select(button.dataset.method));
+        // 面板内的“取消扫码”也会关闭二维码，同步更新扫码选项。
+        const panel = find('#ncm-qr');
+        const qrChip = find('[data-method="qr"]');
+        const observer = new MutationObserver(() => { qrChip.selected = panel.dataset.open === 'true'; });
+        observer.observe(panel, { attributeFilter: ['data-open'] });
+        ctx.onDispose(() => observer.disconnect());
+        for (const chip of methods()) ctx.listen(chip, 'click', () => select(chip.dataset.method));
+        for (const form of root.querySelectorAll('form')) {
+            const button = form.querySelector('md-filled-button[type="submit"]');
+            ctx.listen(form, 'submit', login);
+            ctx.listen(form, 'keydown', event => {
+                if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented ||
+                    !event.target.matches('md-outlined-text-field:not([type="textarea"])')) return;
+                event.preventDefault();
+                if (!event.repeat && !event.target.disabled && !button.disabled && !busy) form.requestSubmit();
+            });
         }
-        for (const form of root.querySelectorAll('form')) ctx.listen(form, 'submit', login);
         ctx.listen(find('[data-send]'), 'click', send);
         ctx.listen(find('[data-retry]'), 'click', info);
         ctx.listen(find('[data-cookie]'), 'click', event =>
@@ -238,7 +248,7 @@ export function createFeature(ctx) {
         ctx.subscribe('shell', s => s.mode, mode => {
             if (mode === 'login') return info();
             qr.close();
-            for (const button of root.querySelectorAll('[data-method]')) button.setAttribute('aria-pressed', 'false');
+            for (const chip of methods()) chip.selected = false;
             for (const form of root.querySelectorAll('form')) {
                 form.reset();
                 form.hidden = form.inert = true;

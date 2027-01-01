@@ -8,6 +8,21 @@ export function isPlaylistQuery(input) {
     return /music\.163\.com\/(?:#\/)?playlist\b|(?:^|\/)playlist\/\d+|playlist\?[^#\s]*id=\d+/i.test(input);
 }
 
+function explicitSource(input) {
+    if (isBiliQuery(input)) return 'bili';
+    if (isPlaylistQuery(input)) return 'playlist';
+    if (/music\.163\.com\/(?:#\/)?song\b|(?:^|\/)song(?:\/\d+|\?[^#\s]*\bid=\d+)/i.test(input)) return 'ncm';
+    return null;
+}
+
+// ncm.resolve keeps an ID orderable even when songDetail returned no metadata.
+function hasSongMetadata(track) {
+    if (track?.kind !== 'track') return false;
+    const title = track.title?.trim();
+    const artist = track.artist?.trim();
+    return (title && !/^歌曲\s*ID\s*\d+$/i.test(title)) || (artist && artist !== '未知歌手');
+}
+
 function plugin(path) {
     let retry = 0;
     return async () => {
@@ -68,9 +83,8 @@ export function createSourceRegistry({ api, onError = console.error, defaults = 
     async function resolve(input, options = {}) {
         // Resolve unambiguous input before loading any plugins. A failed
         // detector cannot make an explicit order eligible for another source.
-        const target = isBiliQuery(input) ? 'bili' : isPlaylistQuery(input) ? 'playlist'
-            : /music\.163\.com\/(?:#\/)?song\b|(?:^|\/)song\/\d+/i.test(input) ? 'ncm'
-            : ['playlist', 'bili'].includes(options.selected) ? options.selected : null;
+        const target = explicitSource(input) ??
+            (['playlist', 'bili'].includes(options.selected) ? options.selected : null);
         if (target) {
             try { return await get(target); }
             catch (error) {
@@ -86,6 +100,42 @@ export function createSourceRegistry({ api, onError = console.error, defaults = 
         }));
         const best = matches.filter(Boolean).sort((a, b) => b.score - a.score)[0];
         return best ? get(best.id) : null;
+    }
+
+    async function searchAll(input, options = {}) {
+        const query = input.trim();
+        const { page = 1, signal } = options;
+        if (signal?.aborted) return { ok: false, error: signal.reason };
+        const source = explicitSource(query);
+        if (source) {
+            const result = await run(source, 'resolve', query, { ...options, page: 1 });
+            return { source, ...result };
+        }
+
+        const numeric = /^\d{5,}$/.test(query);
+        const requests = numeric
+            ? [run('ncm', 'resolve', query, { ...options, page: 1 }), run('playlist', 'resolve', query, options)]
+            : [run('ncm', 'search', query, options), run('bili', 'search', query, options)];
+        // run() also represents adapter failures as fulfilled { ok: false } results.
+        const [ncm, other] = (await Promise.allSettled(requests)).map(result =>
+            result.status === 'fulfilled' ? result.value : { ok: false, error: result.reason });
+        if (signal?.aborted) return { ok: false, error: signal.reason };
+        if (!ncm.ok && !other.ok) return ncm;
+        if (numeric) {
+            if (other.ok && other.value?.kind === 'collection' && other.value.children?.length) {
+                return { source: 'playlist', ...other };
+            }
+            if (ncm.ok && hasSongMetadata(ncm.value)) return { source: 'ncm', ...ncm };
+            return { ok: false, error: new Error('未找到有效的歌单或歌曲') };
+        }
+
+        const ncmItems = ncm.ok ? ncm.value.items : [];
+        const biliItems = other.ok ? other.value.items : [];
+        const hasNext = Boolean((ncm.ok && ncm.value.hasNext) || (other.ok && other.value.hasNext));
+        return {
+            ok: true, source: 'all',
+            value: { kind: 'aggregated', page, ncmItems, biliItems, items: [...ncmItems, ...biliItems], hasNext }
+        };
     }
 
     async function list() {
@@ -106,5 +156,5 @@ export function createSourceRegistry({ api, onError = console.error, defaults = 
         register('playlist', plugin('./playlist.js'));
         register('bili', plugin('./bilibili.js'));
     }
-    return { register, get, run, list, resolve };
+    return { register, get, run, list, resolve, searchAll };
 }

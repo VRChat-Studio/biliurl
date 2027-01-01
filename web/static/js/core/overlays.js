@@ -18,6 +18,11 @@ export function createOverlays({ root = document.body } = {}) {
             clearTimeout(timer);
             signal?.removeEventListener('abort', abort);
             owner.abort();
+            // An owning feature can be disposed while a Material surface is open.
+            if (node.open) {
+                node.quick = true;
+                node.close();
+            }
             node.remove();
             onClose(value);
         };
@@ -40,100 +45,101 @@ export function createOverlays({ root = document.body } = {}) {
         return { close, signal: owner.signal };
     }
 
+    async function showSurface(surface, owner, reject) {
+        try {
+            surface.quick = reducedMotion();
+            await surface.show();
+        } catch (error) {
+            reject(error);
+            owner.close();
+        }
+    }
+
     function confirm({ title, message, accept = '确认', cancel = '取消', tone, signal }) {
         if (signal?.aborted) return Promise.resolve(false);
-        const dialog = make('dialog', 'dialog');
-        if (!dialog.showModal) return Promise.resolve(doc.defaultView.confirm(message || title));
+        const dialog = make('md-dialog', 'dialog');
         const focus = doc.activeElement;
         return new Promise((resolve, reject) => {
-            const no = make('button', 'dialog__cancel', cancel);
-            const yes = make('button', 'dialog__accept', accept);
+            const heading = make('h2', 'dialog__title', title);
+            const content = make('p', 'dialog__desc', message);
+            heading.slot = 'headline';
+            content.slot = 'content';
+            const no = make('md-text-button', 'dialog__cancel', cancel);
+            const yes = make('md-filled-button', 'dialog__accept', accept);
+            no.type = yes.type = 'button';
+            no.slot = yes.slot = 'actions';
+            no.setAttribute('autofocus', '');
             if (tone === 'danger') {
                 yes.classList.add('button--danger');
                 dialog.dataset.tone = tone;
             }
             dialog.setAttribute('aria-label', title);
-            dialog.append(make('h2', 'dialog__title', title), make('p', 'dialog__desc', message), no, yes);
+            dialog.append(heading, content, no, yes);
             const owner = attach(dialog, signal, value => {
                 resolve(value === true);
-                focus?.focus({ preventScroll: true });
-            }, true);
-            no.onclick = () => owner.close(false);
-            yes.onclick = () => owner.close(true);
-            dialog.addEventListener('cancel', event => {
-                event.preventDefault();
-                owner.close(false);
-            }, { signal: owner.signal });
-            dialog.addEventListener('close', () => owner.close(false), { signal: owner.signal });
-            try {
-                dialog.showModal();
-                no.focus();
-            } catch (error) {
-                reject(error);
-                owner.close();
-            }
+                if (focus?.isConnected) focus.focus({ preventScroll: true });
+            });
+            const options = { signal: owner.signal };
+            no.addEventListener('click', () => dialog.close('cancel'), options);
+            yes.addEventListener('click', () => dialog.close('accept'), options);
+            dialog.addEventListener('closed', () => owner.close(dialog.returnValue === 'accept'), options);
+            showSurface(dialog, owner, reject);
         });
     }
 
     // Resolves to the selected action id, or undefined on dismissal.
     function open(anchor, actions, { signal } = {}) {
         if (signal?.aborted) return Promise.resolve();
-        return new Promise(resolve => {
-            const menu = make('div', 'popover-menu overflow-menu');
-            menu.setAttribute('role', 'menu');
+        return new Promise((resolve, reject) => {
+            const menu = make('md-menu', 'popover-menu overflow-menu');
+            menu.setAttribute('positioning', 'fixed');
+            menu.anchorElement = anchor;
+            let selected;
             const owner = attach(menu, signal, value => {
                 anchor.setAttribute('aria-expanded', 'false');
                 resolve(value);
-                anchor.focus({ preventScroll: true });
-            }, true);
+                if (anchor.isConnected) anchor.focus({ preventScroll: true });
+            });
             const options = { signal: owner.signal };
             anchor.setAttribute('aria-expanded', 'true');
-            const buttons = actions.map(action => {
-                const button = make('button', 'popover-menu__item', action.label);
-                button.dataset.action = action.id;
-                if (action.tone) button.dataset.tone = action.tone;
+            for (const action of actions) {
+                const item = make('md-menu-item', 'popover-menu__item');
+                item.dataset.action = action.id;
+                item.disabled = !!action.disabled;
+                if (action.tone) item.dataset.tone = action.tone;
                 if (action.icon) {
                     const ns = 'http://www.w3.org/2000/svg';
                     const svg = doc.createElementNS(ns, 'svg');
+                    svg.setAttribute('slot', 'start');
                     svg.setAttribute('class', 'icon');
                     svg.setAttribute('aria-hidden', 'true');
                     svg.setAttribute('focusable', 'false');
                     const use = doc.createElementNS(ns, 'use');
                     use.setAttribute('href', '#i-' + action.icon);
                     svg.append(use);
-                    button.prepend(svg);
+                    item.append(svg);
                 }
-                button.type = 'button';
-                button.disabled = !!action.disabled;
-                button.setAttribute('role', 'menuitem');
-                button.addEventListener('click', () => owner.close(action.id), options);
-                menu.append(button);
-                return button;
-            }).filter(button => !button.disabled);
-            const view = doc.defaultView;
-            menu.style.position = 'fixed';
-            function position() {
-                const bounds = anchor.getBoundingClientRect();
-                if (!anchor.isConnected || bounds.bottom < 0 || bounds.top > view.innerHeight ||
-                    bounds.right < 0 || bounds.left > view.innerWidth) return owner.close();
-                menu.style.left = Math.max(0, Math.min(bounds.left, view.innerWidth - menu.offsetWidth)) + 'px';
-                menu.style.top = Math.max(0, Math.min(bounds.bottom, view.innerHeight - menu.offsetHeight)) + 'px';
+                const label = make('span', null, action.label);
+                label.slot = 'headline';
+                item.append(label);
+                // In quick mode the menu can finish closing before click bubbles.
+                item.addEventListener('close-menu', event => {
+                    const { kind, key } = event.detail.reason;
+                    if (!item.disabled && (kind === 'click-selection' ||
+                        (kind === 'keydown' && (key === 'Enter' || key === 'Space')))) {
+                        selected = action.id;
+                    }
+                }, options);
+                // A direct host click bypasses the menu item's internal control.
+                item.addEventListener('click', event => {
+                    if (item.disabled || event.composedPath()[0] !== item) return;
+                    selected = action.id;
+                    menu.close();
+                }, options);
+                menu.append(item);
             }
-            position();
-            view.addEventListener('resize', position, options);
-            view.addEventListener('scroll', position, { ...options, capture: true, passive: true });
-            doc.addEventListener('pointerdown', event => {
-                if (!menu.contains(event.target)) owner.close();
-            }, options);
-            doc.addEventListener('keydown', event => {
-                if (event.key === 'Escape' || event.key === 'Tab') return owner.close();
-                if (!['ArrowUp', 'ArrowDown'].includes(event.key) || !buttons.length) return;
-                event.preventDefault();
-                const delta = event.key === 'ArrowDown' ? 1 : -1;
-                const index = buttons.indexOf(doc.activeElement);
-                buttons[(index + delta + buttons.length) % buttons.length].focus();
-            }, options);
-            buttons[0]?.focus();
+            menu.addEventListener('closed', () => owner.close(selected), options);
+            showSurface(menu, owner, reject);
         });
     }
 
@@ -153,12 +159,14 @@ export function createOverlays({ root = document.body } = {}) {
         const node = make('section', 'toast');
         node.setAttribute('role', 'status');
         const header = make('header', 'toast__header', '状态通知');
-        const minimize = make('button', 'toast__minimize', '收起');
-        const dismiss = make('button', 'toast__dismiss', '关闭');
+        const minimize = make('md-text-button', 'toast__minimize', '收起');
+        const dismiss = make('md-text-button', 'toast__dismiss', '关闭');
         minimize.type = dismiss.type = 'button';
         header.append(minimize, dismiss);
         const body = make('p', 'toast__body');
-        const progress = make('progress', 'toast__progress');
+        const progress = make('md-linear-progress', 'toast__progress');
+        progress.setAttribute('indeterminate', '');
+        progress.setAttribute('aria-label', '加载中');
         node.append(header, body, progress);
         const owner = attach(node, signal, () => {
             clearTimeout(toasts.get(id)?.timer);

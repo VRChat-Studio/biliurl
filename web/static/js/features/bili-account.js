@@ -75,7 +75,7 @@ export function createFeature(ctx) {
         if (!confirmed || !active()) return;
         qr.close();
         serial++;
-        const buttons = [...root.querySelectorAll('button')];
+        const buttons = root.querySelectorAll('md-text-button, md-filled-tonal-button, md-outlined-button, md-filled-button');
         for (const button of buttons) button.disabled = true;
         try {
             await api.logout({ signal });
@@ -97,8 +97,8 @@ export function createFeature(ctx) {
             <header class="account-section__header">
                 <h2>哔哩哔哩</h2>
                 <div class="button-group">
-                    <button type="button" class="button button--text" data-info>刷新状态</button>
-                    <button type="button" class="button button--tonal button--danger" data-logout hidden>退出 B 站</button>
+                    <md-text-button type="button" data-info>刷新状态</md-text-button>
+                    <md-filled-tonal-button type="button" class="button--danger" data-logout hidden>退出 B 站</md-filled-tonal-button>
                 </div>
             </header>
             <p class="account-status" data-slot="account-status" role="status"></p>
@@ -113,9 +113,9 @@ export function createFeature(ctx) {
                     </div>
                 </div>
             </div>
-            <button class="button button--tonal" type="button" data-qr-trigger aria-controls="bili-qr">
-                <svg class="icon" aria-hidden="true"><use href="#i-qr-code"/></svg>扫码登录
-            </button>
+            <md-filled-tonal-button type="button" data-qr-trigger aria-controls="bili-qr">
+                <svg slot="icon" class="icon" aria-hidden="true"><use href="#i-qr-code"/></svg>扫码登录
+            </md-filled-tonal-button>
             <div class="qr-login" data-slot="qr-login" id="bili-qr" data-open="false" inert></div>`;
         qr = createQrDisclosure(ctx, {
             label: '哔哩哔哩', lifetime: 180000,

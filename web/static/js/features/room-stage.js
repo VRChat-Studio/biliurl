@@ -10,7 +10,7 @@ const syncLabels = {
     idle: '尚未同步', syncing: '同步中', synced: '已同步',
     stale: '同步中断，显示上次数据', retrying: '正在重试同步', error: '同步失败'
 };
-const icon = name => `<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-${name}"></use></svg>`;
+const icon = name => `<svg slot="icon" class="icon" aria-hidden="true" focusable="false"><use href="#i-${name}"></use></svg>`;
 
 export function createFeature(ctx) {
     const { root, store, services: { roomSession: service } } = ctx;
@@ -86,7 +86,9 @@ export function createFeature(ctx) {
         show(slot('sync-error'), !!syncError);
         show(label, sync !== 'idle');
         show(find('[data-action="refresh"]'), ['error', 'stale'].includes(sync));
-        for (const node of root.querySelectorAll('form input, form select, form button, .room-summary__actions button')) {
+        for (const node of root.querySelectorAll(
+            'md-outlined-text-field, md-outlined-select, md-filled-button, md-filled-tonal-button, md-outlined-button, md-text-button'
+        )) {
             node.disabled = pending;
         }
         if (find('#room-name') !== root.ownerDocument.activeElement) find('#room-name').value = prefs.username;
@@ -98,8 +100,9 @@ export function createFeature(ctx) {
             cancelCopy?.();
             slot('copy-text').textContent = '复制房间号';
         }
+        const code = slot('room-code');
+        code.textContent = code.dataset.roomCode = room?.room_code ?? '';
         if (!room) return;
-        slot('room-code').textContent = room.room_code;
         slot('room-connection').dataset.connection = connection;
         slot('room-connection').textContent = connections[connection];
         slot('room-user').dataset.user = room.username ? 'bound' : 'anonymous';
@@ -124,8 +127,9 @@ export function createFeature(ctx) {
     }
 
     async function click(event) {
-        const action = event.target.closest('[data-action]')?.dataset.action;
-        switch (action) {
+        const button = event.target.closest('[data-action]');
+        if (!button || button.disabled) return;
+        switch (button.dataset.action) {
             case 'bind': return drawer(slot('room-bind').dataset.open !== 'true');
             case 'cancel': return drawer(false);
             case 'refresh': return service.refreshRoom();
@@ -159,74 +163,91 @@ export function createFeature(ctx) {
     }
 
     function mount() {
-        root.innerHTML = `<section class="room" aria-label="房间控制台">
-          <header class="room-summary__heading">
-            <h2>房间控制台</h2>
-            <span class="sync-status badge" data-slot="sync-status" role="status"></span>
+        root.innerHTML = `<section class="room-pane room" aria-label="房间控制台">
+          <header class="pane-header room-pane__header">
+            <h2 class="pane-header__title">房间控制台</h2>
+            <span class="badge room-sync-badge" data-sync data-slot="sync-status" role="status"></span>
           </header>
-          <div class="room-setup" data-slot="room-setup">
-            <p class="room-setup__description">在 VRChat 中输入 4 位房间号即可同步队列。直接点歌也会自动申请房间。</p>
-            <form class="room-setup__form" data-form="create">
-              <div class="room-setup__fields">
-                <label class="field">绑定用户名（可选）
-                  <input id="room-name" class="field__control" maxlength="32" placeholder="留空创建匿名房间">
-                  <span class="field__hint">绑定用户名可跨会话保存队列。</span>
-                </label>
-                <label class="field">优先音质
-                  <select id="room-quality" class="field__control quality-selector" data-slot="room-quality">
-                    ${Object.entries(levels).map(([value, name]) => `<option value="${value}">${name}</option>`).join('')}
-                  </select>
-                </label>
-              </div>
-              <button class="button button--filled room-setup__create" data-slot="room-create">申请 4 位房间号</button>
-            </form>
-            <form class="room-setup__join" data-slot="room-join" data-form="join">
-              <input class="field__control" id="room-join-code" inputmode="numeric" aria-label="已有房间号" placeholder="输入已有房间号" autocomplete="off" required>
-              <button class="button button--tonal">加入房间</button>
-            </form>
-          </div>
-          <div data-slot="room-message" role="status"></div>
-          <div class="room-summary" data-slot="room-active" hidden inert>
-            <div class="room-summary__header">
-              <strong class="room-summary__code tabular-nums" data-numeric data-slot="room-code"></strong>
-              <button class="button button--tonal" data-action="copy" aria-label="复制房间号" title="复制房间号">${icon('copy')}<span data-slot="copy-text">复制房间号</span></button>
-            </div>
-            <div class="room-summary__meta">
-              <span class="connection-status" data-slot="room-connection"></span>
-              <span class="connection-status__detail room-summary__detail" data-slot="room-heartbeat" data-numeric></span>
-            </div>
-            <div class="room-summary__meta" data-slot="room-meta">
-              <span class="badge" data-slot="room-user"></span><span class="badge" data-slot="quality"></span>
-              <span class="room-summary__detail" data-slot="slots"></span>
-            </div>
-            <div class="room-summary__actions" data-slot="room-actions">
-              <button class="button button--tonal" data-action="bind" aria-expanded="false" aria-controls="room-bind-content">${icon('users')}<span data-slot="bind-label"></span></button>
-              <button class="button button--tonal" data-action="reopen">重新开放认领</button>
-              <button class="button button--outlined" data-action="switch">换房</button>
-              <button class="button button--tonal button--danger" data-action="close">关闭房间</button>
-            </div>
-            <div class="room-bind" id="room-bind-content" data-slot="room-bind" data-open="false" hidden inert>
-              <form class="room-bind__inner" data-form="bind">
-                <input class="field__control" aria-label="要绑定的用户名" id="room-bind-name" maxlength="32" required>
-                <div class="room-bind__actions"><button class="button button--filled">确认绑定</button>
-                  <button class="button button--text" type="button" data-action="cancel">取消</button></div>
+          <md-divider></md-divider>
+          <div class="pane-scroll room-pane__body">
+            <div class="room-setup" data-slot="room-setup">
+              <p class="room-setup__description">在 VRChat 中输入 4 位房间号即可同步队列。直接点歌也会自动申请房间。</p>
+              <form class="room-setup__form" data-form="create">
+                <div class="room-setup__fields">
+                  <md-outlined-text-field id="room-name" label="绑定用户名（可选）" maxlength="32"
+                    placeholder="留空创建匿名房间" supporting-text="绑定用户名可跨会话保存队列。"></md-outlined-text-field>
+                  <md-outlined-select id="room-quality" class="quality-selector" data-slot="room-quality" label="优先音质">
+                    ${Object.entries(levels).map(([value, name]) =>
+                        `<md-select-option value="${value}"><span slot="headline">${name}</span></md-select-option>`).join('')}
+                  </md-outlined-select>
+                </div>
+                <md-filled-button type="submit" class="room-setup__create" data-slot="room-create">申请 4 位房间号</md-filled-button>
+              </form>
+              <form class="room-setup__join" data-slot="room-join" data-form="join">
+                <md-outlined-text-field id="room-join-code" label="已有房间号" inputmode="numeric"
+                  placeholder="输入已有房间号" autocomplete="off" required></md-outlined-text-field>
+                <md-filled-tonal-button type="submit">加入房间</md-filled-tonal-button>
               </form>
             </div>
+            <div data-slot="room-message" role="status"></div>
+            <div class="room-summary" data-slot="room-active" hidden inert>
+              <div class="room-summary__header">
+                <strong class="room-summary__code tabular-nums" data-numeric data-slot="room-code" data-room-code></strong>
+                <md-filled-tonal-button type="button" data-action="copy" aria-label="复制房间号" title="复制房间号">
+                  ${icon('copy')}<span data-slot="copy-text">复制房间号</span>
+                </md-filled-tonal-button>
+              </div>
+              <div class="room-summary__meta">
+                <span class="connection-status" data-slot="room-connection"></span>
+                <span class="connection-status__detail room-summary__detail" data-slot="room-heartbeat" data-numeric></span>
+              </div>
+              <div class="room-summary__meta" data-slot="room-meta">
+                <span class="badge" data-slot="room-user"></span><span class="badge" data-slot="quality"></span>
+                <span class="room-summary__detail" data-slot="slots"></span>
+              </div>
+              <div class="room-summary__actions" data-slot="room-actions">
+                <md-filled-tonal-button type="button" data-action="bind" aria-expanded="false" aria-controls="room-bind-content">
+                  ${icon('users')}<span data-slot="bind-label"></span>
+                </md-filled-tonal-button>
+                <md-filled-tonal-button type="button" data-action="reopen">重新开放认领</md-filled-tonal-button>
+                <md-outlined-button type="button" data-action="switch">换房</md-outlined-button>
+                <md-filled-tonal-button type="button" class="button--danger" data-action="close">关闭房间</md-filled-tonal-button>
+              </div>
+              <div class="room-bind" id="room-bind-content" data-slot="room-bind" data-open="false" hidden inert>
+                <form class="room-bind__inner" data-form="bind">
+                  <md-outlined-text-field id="room-bind-name" label="要绑定的用户名" maxlength="32" required></md-outlined-text-field>
+                  <div class="room-bind__actions">
+                    <md-filled-button type="submit">确认绑定</md-filled-button>
+                    <md-text-button type="button" data-action="cancel">取消</md-text-button>
+                  </div>
+                </form>
+              </div>
+            </div>
+            <p class="field__error" data-slot="sync-error" role="alert" hidden></p>
+            <md-text-button type="button" data-action="refresh">重试同步</md-text-button>
+            <section class="pool-status" data-slot="pool-status" aria-label="资源池统计">
+              <dl data-slot="pool-stats" data-numeric hidden>
+                <dt>活跃房间</dt><dd data-slot="pool-rooms"></dd>
+                <dt>共享音频池</dt><dd data-slot="pool-audio"></dd>
+                <dt>封面池</dt><dd data-slot="pool-covers"></dd>
+              </dl>
+              <p data-slot="pool-message"></p>
+              <md-text-button type="button" data-action="pool">重试</md-text-button>
+            </section>
           </div>
-          <p class="field__error" data-slot="sync-error" role="alert" hidden></p>
-          <button class="button button--text" data-action="refresh">重试同步</button>
-          <section class="pool-status" data-slot="pool-status" aria-label="资源池统计">
-            <dl data-slot="pool-stats" data-numeric hidden>
-              <dt>活跃房间</dt><dd data-slot="pool-rooms"></dd>
-              <dt>共享音频池</dt><dd data-slot="pool-audio"></dd>
-              <dt>封面池</dt><dd data-slot="pool-covers"></dd>
-            </dl>
-            <p data-slot="pool-message"></p>
-            <button class="button button--text" data-action="pool">重试</button>
-          </section>
         </section>`;
         ctx.listen(root, 'click', click);
         ctx.listen(root, 'submit', submit);
+        // MD 按钮会自行提交表单，只有单行文本框的回车需要转发。
+        for (const form of root.querySelectorAll('form')) {
+            const button = form.querySelector('md-filled-button[type="submit"], md-filled-tonal-button[type="submit"]');
+            ctx.listen(form, 'keydown', event => {
+                if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented ||
+                    !event.target.matches('md-outlined-text-field')) return;
+                event.preventDefault();
+                if (!event.repeat && !event.target.disabled && !button.disabled) form.requestSubmit();
+            });
+        }
         ctx.listen(find('#room-quality'), 'change', e => service.setAudioLevel(e.target.value));
         ctx.listen(find('#room-name'), 'input', e => store.update('preferences', s => ({ ...s, username: e.target.value })));
         ctx.listen(slot('room-bind'), 'keydown', e => {

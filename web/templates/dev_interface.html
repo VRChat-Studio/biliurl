@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <title>VR 点歌台 · MD3E 新版预览</title>
+    <title>VRCPlayer</title>
     <link rel="stylesheet" href="/static/css/md3e.css">
     <script type="module" src="/static/js/md3e-app.js"></script>
 </head>
@@ -276,37 +276,37 @@ Source: https://github.com/lucide-icons/lucide/tree/0.468.0/icons
 
 <header class="top-bar" data-slot="top-bar">
     <div class="top-bar__start">
-        <button type="button" class="icon-button" data-shell-action="library-toggle" aria-label="打开房间控制台" title="打开房间控制台" aria-expanded="false" aria-controls="library-pane"><svg class="icon" aria-hidden="true"><use href="#i-glasses"/></svg></button>
+        <md-icon-button type="button" data-shell-action="library-toggle" aria-label="打开房间控制台" title="打开房间控制台" aria-expanded="false" aria-controls="library-pane"><svg class="icon" aria-hidden="true"><use href="#i-glasses"/></svg></md-icon-button>
         <h1 class="top-bar__brand">
-            <button type="button" data-mode="room" aria-label="VR 点歌台，返回点歌工作区">
-                <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-                    <path d="M4 14v4m6-11v18m6-14v10m6-16v22m6-14v6" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"/>
+            <button type="button" data-mode="room" aria-label="VRCPlayer，返回主页">
+                <md-ripple></md-ripple>
+                <md-focus-ring></md-focus-ring>
+                <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true" fill="none">
+                    <path d="M5 5.5Q12 4 19 5.5C21 6 22 7.4 22.3 9.5L23 15a4 4 0 0 1-4 4h-2.5c-1.9 0-2.6-2.3-4.5-2.3S9.4 19 7.5 19H5a4 4 0 0 1-4-4l.7-5.5C2 7.4 3 6 5 5.5Z"
+                          stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+                    <path d="M10 8.4a.55.55 0 0 1 .83-.47l5 3.1a.55.55 0 0 1 0 .94l-5 3.1a.55.55 0 0 1-.83-.47Z" fill="currentColor"/>
+                    <path d="M4.7 11v1.5M7 9.5v4.5m10.8-4.5v4.5m2.3-3v1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
                 </svg>
-                <span>VR 点歌台</span>
+                <span>VRCPlayer</span>
             </button>
         </h1>
     </div>
 
     <form class="global-search" data-slot="global-search" role="search" aria-label="全局搜索">
-        <button type="submit" class="global-search__icon icon-button" data-shell-action="search-submit" aria-label="搜索" title="搜索"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+        <md-icon-button type="submit" class="global-search__icon" data-shell-action="search-submit" aria-label="搜索" title="搜索"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></md-icon-button>
         <input id="global-search-input" type="search" class="global-search__input" data-slot="search-input"
-               aria-label="搜索关键词、歌曲 ID 或链接" placeholder="搜索歌曲、歌手或粘贴链接" autocomplete="off" enterkeyhint="search">
-        <button type="button" class="global-search__clear icon-button" data-shell-action="search-clear" aria-label="清空搜索" title="清空搜索" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
-        <div class="source-switch segmented-control" data-slot="source-switch" role="group" aria-label="搜索来源">
-            <button type="button" class="source-switch__item segmented-control__item" data-source="ncm" aria-pressed="true">网易云</button>
-            <button type="button" class="source-switch__item segmented-control__item" data-source="playlist" aria-pressed="false">歌单</button>
-            <button type="button" class="source-switch__item segmented-control__item" data-source="bili" aria-pressed="false">B站</button>
-        </div>
+               aria-label="搜索歌曲、歌手、视频、歌单链接或 ID" placeholder="搜索歌曲、歌手、视频或粘贴链接 / ID" autocomplete="off" enterkeyhint="search">
+        <md-icon-button type="button" class="global-search__clear" data-shell-action="search-clear" aria-label="清空搜索" title="清空搜索" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></md-icon-button>
     </form>
 
     <div class="top-bar__actions">
-        <button type="button" class="icon-button" data-shell-action="search-open" aria-label="打开搜索" title="打开搜索" aria-expanded="false" aria-controls="global-search-input"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
-        <button type="button" data-mode="login" class="button top-bar__login" aria-label="登录管理"><svg class="icon" aria-hidden="true"><use data-lock href="#i-lock-keyhole"/></svg><span>登录管理</span></button>
-        <button type="button" class="icon-button" data-shell-action="appearance" aria-label="外观设置" title="外观设置" aria-expanded="false" aria-controls="appearance-controls"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></button>
+        <md-icon-button type="button" data-shell-action="search-open" aria-label="打开搜索" title="打开搜索" aria-expanded="false" aria-controls="global-search-input"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></md-icon-button>
+        <md-filled-tonal-button type="button" data-mode="login" class="top-bar__login" aria-label="登录管理"><svg slot="icon" class="icon" aria-hidden="true"><use data-lock href="#i-lock-keyhole"/></svg><span>登录管理</span></md-filled-tonal-button>
+        <md-icon-button type="button" data-shell-action="appearance" aria-label="外观设置" title="外观设置" aria-expanded="false" aria-controls="appearance-controls"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></md-icon-button>
         <div id="appearance-controls" class="appearance-controls" data-slot="appearance-controls" role="group" aria-label="外观设置">
-            <button type="button" class="material-switch button button--outlined" data-slot="material-switch" aria-pressed="true">磨砂</button>
-            <button type="button" class="theme-switch icon-button" data-slot="theme-switch" aria-label="切换主题"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg></button>
-            <button type="button" class="motion-switch icon-button" data-slot="motion-switch" aria-label="减弱动画" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-audio-lines"/></svg></button>
+            <md-switch class="material-switch" data-slot="material-switch" aria-label="磨砂材质" selected></md-switch>
+            <md-icon-button type="button" class="theme-switch" data-slot="theme-switch" aria-label="切换主题"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg></md-icon-button>
+            <md-icon-button type="button" class="motion-switch" data-slot="motion-switch" aria-label="减弱动画" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-audio-lines"/></svg></md-icon-button>
         </div>
     </div>
 </header>
@@ -349,20 +349,20 @@ Source: https://github.com/lucide-icons/lucide/tree/0.468.0/icons
     </div>
     <div class="player-bar__center">
         <div class="playback-controls" data-slot="playback-controls">
-            <button type="button" class="icon-button playback-controls__button" data-shell-action="player-shuffle" aria-label="随机打乱队列" title="随机打乱队列" disabled><svg class="icon" aria-hidden="true"><use href="#i-shuffle"/></svg></button>
-            <button type="button" class="icon-button playback-controls__button" data-shell-action="player-prev" aria-label="上一首" title="上一首" disabled><svg class="icon" aria-hidden="true"><use href="#i-skip-back"/></svg></button>
-            <button type="button" class="fab playback-controls__primary" data-shell-action="player-primary" aria-label="播放" title="播放" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
-            <button type="button" class="icon-button playback-controls__button" data-shell-action="player-next" aria-label="下一首" title="下一首" disabled><svg class="icon" aria-hidden="true"><use href="#i-skip-forward"/></svg></button>
-            <button type="button" class="icon-button playback-controls__mode" data-shell-action="player-mode" aria-label="切换播放模式" title="切换播放模式" disabled><svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg></button>
+            <md-icon-button type="button" class="playback-controls__button" data-shell-action="player-shuffle" aria-label="随机打乱队列" title="随机打乱队列" disabled><svg class="icon" aria-hidden="true"><use href="#i-shuffle"/></svg></md-icon-button>
+            <md-icon-button type="button" class="playback-controls__button" data-shell-action="player-prev" aria-label="上一首" title="上一首" disabled><svg class="icon" aria-hidden="true"><use href="#i-skip-back"/></svg></md-icon-button>
+            <md-filled-icon-button type="button" class="playback-controls__primary" data-shell-action="player-primary" aria-label="播放" title="播放" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></md-filled-icon-button>
+            <md-icon-button type="button" class="playback-controls__button" data-shell-action="player-next" aria-label="下一首" title="下一首" disabled><svg class="icon" aria-hidden="true"><use href="#i-skip-forward"/></svg></md-icon-button>
+            <md-icon-button type="button" class="playback-controls__mode" data-shell-action="player-mode" aria-label="切换播放模式" title="切换播放模式" disabled><svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg></md-icon-button>
         </div>
         <div class="player-bar__status" data-numeric></div>
     </div>
     <div class="player-bar__end">
-        <button type="button" class="button button--tonal queue-toggle" data-shell-action="panel-queue" aria-label="同步队列" aria-controls="playback-pane" aria-expanded="false">
-            <svg class="icon" aria-hidden="true"><use href="#i-list-music"/></svg>
+        <md-filled-tonal-button type="button" class="queue-toggle" data-shell-action="panel-queue" aria-label="同步队列" aria-controls="playback-pane" aria-expanded="false">
+            <svg slot="icon" class="icon" aria-hidden="true"><use href="#i-list-music"/></svg>
             <span class="queue-toggle__label">同步队列</span><span data-player-count>0</span>
-        </button>
-        <button type="button" class="icon-button" data-shell-action="player-clear" aria-label="清空队列" title="清空队列" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg></button>
+        </md-filled-tonal-button>
+        <md-icon-button type="button" data-shell-action="player-clear" aria-label="清空队列" title="清空队列" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg></md-icon-button>
     </div>
 </footer>
 
