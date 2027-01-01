@@ -26,6 +26,7 @@ use biliurl_rs::video::VideoGenerator;
 #[derive(Default)]
 struct MockUpstreamState {
     song_detail_calls: AtomicUsize,
+    failed_batches: AtomicUsize,
     cover_calls: AtomicUsize,
     bili_spi_calls: AtomicUsize,
     bili_fail_352_once: AtomicBool,
@@ -56,6 +57,45 @@ struct MockUpstreamState {
     base_url: std::sync::Mutex<String>,
 }
 
+async fn mock_playlist_detail(Query(q): Query<BTreeMap<String, String>>) -> Response {
+    let id = q["id"].parse::<i64>().unwrap_or_default();
+    let ids = match id {
+        780 => return (StatusCode::BAD_GATEWAY, Json(json!({"code":200}))).into_response(),
+        781 => vec![json!({"id": 800001})],
+        782 => (1..=1000).chain([800001]).map(|id| json!({"id":id})).collect(),
+        783 => vec![json!({"id": 800002})],
+        784 => vec![json!({"id": 800003})],
+        785 => vec![json!({"id": 800004})],
+        786 => vec![json!({"id": 800005})],
+        787 => vec![json!({})],
+        788 => vec![],
+        _ => vec![json!({"id": 111})],
+    };
+    Json(json!({"code":200, "playlist":{
+        "id":id, "name":"My Playlist", "creator":{"nickname":"Tester"},
+        "coverImgUrl":"https://img.example.com/pl.jpg", "playCount":123456,
+        "trackCount":ids.len(), "trackIds":ids
+    }})).into_response()
+}
+
+fn mock_playlist_batch(mock: &MockUpstreamState, ids: &str) -> Option<Response> {
+    Some(match ids {
+        "800001" => {
+            mock.failed_batches.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::BAD_GATEWAY, "upstream down").into_response()
+        }
+        "800002" => "invalid JSON".into_response(),
+        "800003" => Json(json!({"code": 500})).into_response(),
+        "800004" => Json(json!({"code": 200, "songs": []})).into_response(),
+        "800005" => Json(json!({"code": 200, "songs": [{"id": 42}]})).into_response(),
+        _ if ids.starts_with("1,2,3,") => {
+            let songs: Vec<_> = ids.split(',').map(|id| json!({"id":id.parse::<i64>().unwrap()})).collect();
+            Json(json!({"code":200, "songs":songs})).into_response()
+        }
+        _ => return None,
+    })
+}
+
 async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
     let mock = Arc::new(MockUpstreamState::default());
 
@@ -66,6 +106,9 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
             get(|State(m): State<Arc<MockUpstreamState>>, Query(q): Query<BTreeMap<String, String>>| async move {
                 m.song_detail_calls.fetch_add(1, Ordering::SeqCst);
                 let ids = q.get("ids").cloned().unwrap_or_default();
+                if let Some(response) = mock_playlist_batch(&m, &ids) {
+                    return response;
+                }
                 let base = m.base_url.lock().unwrap().clone();
                 if ids == "987654" {
                     return Json(json!({
@@ -76,13 +119,13 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
                             "ar": [{"name": null}],
                             "al": {"picUrl": format!("{base}/img/cover.jpg")}
                         }]
-                    }));
+                    })).into_response();
                 }
                 if ids == "111" {
                     return Json(json!({
                         "code": 200,
                         "songs": [{"id": 111, "name": "Song 1"}]
-                    }));
+                    })).into_response();
                 }
                 if ids == "555123" {
                     return Json(json!({
@@ -95,7 +138,7 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
                             "dt": 245000,
                             "mv": 109988
                         }]
-                    }));
+                    })).into_response();
                 }
                 Json(json!({
                     "code": 200,
@@ -106,15 +149,18 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
                         "al": {"name": "Demo Album", "picUrl": format!("{base}/img/cover.jpg")},
                         "mv": 0
                     }]
-                }))
+                })).into_response()
             })
             .post(|State(m): State<Arc<MockUpstreamState>>, Query(q): Query<BTreeMap<String, String>>| async move {
                 m.song_detail_calls.fetch_add(1, Ordering::SeqCst);
                 let ids = q.get("ids").cloned().unwrap_or_default();
+                if let Some(response) = mock_playlist_batch(&m, &ids) {
+                    return response;
+                }
                 Json(json!({
                     "code": 200,
                     "songs": [{"id": ids.parse::<i64>().unwrap_or(111), "name": "Song 1"}]
-                }))
+                })).into_response()
             }),
         )
         .route(
@@ -470,34 +516,7 @@ async fn start_mock_upstream() -> (String, Arc<MockUpstreamState>) {
         )
         .route(
             "/ncm/playlist/detail",
-            get(|| async {
-                Json(json!({
-                    "code": 200,
-                    "playlist": {
-                        "id": 777,
-                        "name": "My Playlist",
-                        "creator": {"nickname": "Tester"},
-                        "coverImgUrl": "https://img.example.com/pl.jpg",
-                        "playCount": 123456,
-                        "trackCount": 1,
-                        "trackIds": [{"id": 111}]
-                    }
-                }))
-            })
-            .post(|| async {
-                Json(json!({
-                    "code": 200,
-                    "playlist": {
-                        "id": 777,
-                        "name": "My Playlist",
-                        "creator": {"nickname": "Tester"},
-                        "coverImgUrl": "https://img.example.com/pl.jpg",
-                        "playCount": 123456,
-                        "trackCount": 1,
-                        "trackIds": [{"id": 111}]
-                    }
-                }))
-            }),
+            get(mock_playlist_detail).post(mock_playlist_detail),
         )
         .route(
             "/ncm/logout",
@@ -2591,6 +2610,33 @@ fn assert_queue_result(data: &Value, requested: usize, accepted: usize, evicted:
 }
 
 #[tokio::test]
+async fn playlist_replace_failure_preserves_queue_and_slots() {
+    let env = TestEnv::new().await;
+    let created = queue_post(&env, "/api/vrc/rooms", json!({})).await;
+    let code = created["room"]["room_code"].as_str().unwrap();
+    let base = format!("/api/vrc/rooms/{code}");
+    let initial = queue_post(&env, &format!("{base}/queue/add"), json!({"items":[
+        {"song_id":91,"title":"First"}, {"song_id":92,"title":"Second"}
+    ]})).await;
+    for id in 780..=788 {
+        let (status, _) = api_post_json(&env, "", &format!("{base}/queue/import_playlist"), json!({
+            "playlist_id":id.to_string(), "replace":true, "play_now":true
+        })).await;
+        let expected = if id == 788 { StatusCode::BAD_REQUEST } else { StatusCode::BAD_GATEWAY };
+        assert_eq!(status, expected, "playlist {id}");
+        let (status, after) = api_get_json(&env, "", &base).await;
+        assert_eq!(status, StatusCode::OK);
+        for key in ["queue", "rev", "current_index", "audio_slot", "cover_slot", "prefetch_index"] {
+            assert_eq!(after["room"][key], initial["room"][key], "playlist {id} changed {key}");
+        }
+    }
+    // Both the single-batch failure and the second batch of 782 reached upstream.
+    assert_eq!(env.mock.failed_batches.load(Ordering::SeqCst), 2);
+    let (status, _) = api_get_json(&env, "", "/playlist/tracks?id=782").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
 async fn queue_capacity_reports_actual_writes_and_preserves_playback() {
     let env = TestEnv::new().await;
     let created = queue_post(&env, "/api/vrc/rooms", json!({})).await;
@@ -2644,13 +2690,44 @@ async fn queue_capacity_reports_actual_writes_and_preserves_playback() {
     assert_eq!(now["room"]["queue"][2]["song_id"], 503);
 
     // Existing policy clamps the current index when truncation removes the tail.
-    queue_post(&env, &format!("{base}/jump"), json!({"index":499})).await;
+    let last = queue_post(&env, &format!("{base}/jump"), json!({"index":499})).await;
     let tail = queue_post(&env, &add, json!({
         "mode":"play_next", "items":[{"song_id":504,"title":"Tail"}]
     })).await;
     assert_queue_result(&tail, 1, 1, 1, "evicted");
     assert_eq!(tail["room"]["current_index"], 498);
     assert_eq!(tail["room"]["queue"][499]["song_id"], 504);
+    let room = &tail["room"];
+    let song = room["queue"][498]["song_id"].as_i64().unwrap();
+    let audio = room["audio_slot"].as_u64().unwrap() as usize;
+    let cover = room["cover_slot"].as_u64().unwrap() as usize;
+    assert_ne!(room["audio_slot"], last["room"]["audio_slot"]);
+    assert_ne!(room["cover_slot"], last["room"]["cover_slot"]);
+    assert_eq!(env.state.vrc_rooms.get_audio_slot(audio).unwrap().song_id, song);
+    assert_eq!(env.state.vrc_rooms.get_cover_slot(cover).unwrap().song_id, song);
+    assert_eq!(room["prefetch_index"], 499);
+    let (status, vr) = api_get_json(&env, "", &format!("/vrc/r/{code}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(vr["audioSlot"], room["audio_slot"]);
+    assert_eq!(vr["coverSlot"], room["cover_slot"]);
+    let next_slot = vr["prefetchAudioSlot"].as_u64().unwrap() as usize;
+    assert_eq!(env.state.vrc_rooms.get_audio_slot(next_slot).unwrap().song_id, 504);
+    let next_cover = vr["prefetchCoverSlot"].as_u64().unwrap() as usize;
+    assert_eq!(env.state.vrc_rooms.get_cover_slot(next_cover).unwrap().song_id, 504);
+    assert_eq!(vr["currentSongId"], song);
+
+    let multi = queue_post(&env, &add, json!({
+        "mode":"play_next", "items":[{"song_id":505,"title":"A"},{"song_id":506,"title":"B"}]
+    })).await;
+    assert_queue_result(&multi, 2, 2, 2, "evicted");
+    let room = &multi["room"];
+    assert_eq!(room["current_index"], 497);
+    let song = room["queue"][497]["song_id"].as_i64().unwrap();
+    let audio = room["audio_slot"].as_u64().unwrap() as usize;
+    let cover = room["cover_slot"].as_u64().unwrap() as usize;
+    assert_eq!(env.state.vrc_rooms.get_audio_slot(audio).unwrap().song_id, song);
+    assert_eq!(env.state.vrc_rooms.get_cover_slot(cover).unwrap().song_id, song);
+
     let replaced = queue_post(&env, &playlist, json!({
         "playlist_id":"777", "replace":true, "play_now":true
     })).await;

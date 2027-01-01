@@ -1919,6 +1919,7 @@ impl VrcRoomManager {
             let room = inner.rooms.get_mut(&room_id).unwrap();
             let requested = items.len();
             let mut evicted = 0;
+            let mut need_cur = false;
             let avail = MAX_QUEUE_ITEMS.saturating_sub(room.queue.len());
             let mut to_add: Vec<QueueTrack> = if avail == 0 {
                 // If full and user asks play_now or play_next, drop from tail to make room
@@ -1931,6 +1932,7 @@ impl VrcRoomManager {
                         room.queue.truncate(new_len);
                         if room.current_index >= room.queue.len() as i32 {
                             room.current_index = (room.queue.len() as i32) - 1;
+                            need_cur = true; // The active slots still point to the evicted track.
                         }
                         items.into_iter().take(take_n).collect()
                     }
@@ -1944,7 +1946,6 @@ impl VrcRoomManager {
                 return Ok((result, room.to_web_state(now), Vec::new()));
             }
 
-            let mut need_cur = false;
             let mut force_pf: Option<usize> = None;
 
             match mode {
@@ -2032,8 +2033,20 @@ impl VrcRoomManager {
 
         let (result, need_cur_alloc) = {
             let room = inner.rooms.get_mut(&room_id).unwrap();
+            if replace && items.is_empty() {
+                return Err(VrcRoomError::EmptyItems);
+            }
+            let avail = if replace {
+                MAX_QUEUE_ITEMS
+            } else {
+                MAX_QUEUE_ITEMS.saturating_sub(room.queue.len())
+            };
+            let requested = items.len();
+            let to_add: Vec<_> = items.into_iter().take(avail).collect();
+            let count = to_add.len();
+            let first_new_idx = if replace { 0 } else { room.queue.len() };
             if replace {
-                room.queue.clear();
+                room.queue = to_add;
                 if room.audio_slot >= 0 {
                     room.prev_audio_slot = room.audio_slot;
                 }
@@ -2047,21 +2060,13 @@ impl VrcRoomManager {
                 room.prefetch_audio_slot = -1;
                 room.prefetch_cover_slot = -1;
                 room.prefetch_track_key = None;
+            } else {
+                room.queue.extend(to_add);
             }
 
-            let avail = MAX_QUEUE_ITEMS.saturating_sub(room.queue.len());
-            let first_new_idx = room.queue.len();
-            let requested = items.len();
-            let mut to_add: Vec<QueueTrack> = items.into_iter().take(avail).collect();
-            let count = to_add.len();
-            room.queue.append(&mut to_add);
-
-            let mut need_cur = false;
-            if count > 0 && (play_now || room.current_index < 0) {
-                room.current_index = if replace { 0 } else { first_new_idx as i32 };
-                need_cur = true;
-            } else if replace && room.queue.is_empty() {
-                need_cur = true;
+            let need_cur = count > 0 && (play_now || room.current_index < 0);
+            if need_cur {
+                room.current_index = first_new_idx as i32;
             }
 
             room.rev += 1;

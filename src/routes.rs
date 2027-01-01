@@ -2189,7 +2189,12 @@ async fn playlist_tracks(
         .ncm_client
         .get_playlist_tracks(&playlist_id, cookie.as_deref())
         .await;
-    json_resp(StatusCode::OK, data)
+    let status = if data["code"] == 200 {
+        StatusCode::OK
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
+    json_resp(status, data)
 }
 
 #[derive(Deserialize)]
@@ -5275,18 +5280,16 @@ async fn api_vrc_queue_import_playlist(
         return error_detail(StatusCode::BAD_GATEWAY, "获取歌单歌曲失败");
     }
 
-    let tracks: Vec<QueueTrack> = pl_data
-        .get("songs")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|s| {
-                    let sid = s.get("id").and_then(Value::as_i64)?;
-                    Some(extract_song_metadata_from_ncm(s, sid))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let Some(songs) = pl_data.get("songs").and_then(Value::as_array) else {
+        return error_detail(StatusCode::BAD_GATEWAY, "歌单数据不完整");
+    };
+    let mut tracks = Vec::with_capacity(songs.len());
+    for song in songs {
+        let Some(id) = song.get("id").and_then(Value::as_i64).filter(|&id| id > 0) else {
+            return error_detail(StatusCode::BAD_GATEWAY, "歌单曲目无效");
+        };
+        tracks.push(extract_song_metadata_from_ncm(song, id));
+    }
 
     match state.vrc_rooms.import_tracks_with_result(
         &state.db,

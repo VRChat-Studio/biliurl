@@ -1626,6 +1626,9 @@ impl NcmClient {
             .send()
             .await
         {
+            Ok(resp) if !resp.status().is_success() => {
+                json!({"code": 502, "message": "获取歌单详情失败"})
+            }
             Ok(resp) => resp
                 .json::<Value>()
                 .await
@@ -1640,22 +1643,28 @@ impl NcmClient {
             return playlist_data;
         }
 
-        let playlist = playlist_data.get("playlist").cloned().unwrap_or(Value::Null);
-        let track_ids: Vec<String> = playlist
-            .get("trackIds")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        item.get("id").and_then(|v| match v {
-                            Value::Number(n) => Some(n.to_string()),
-                            Value::String(s) if !s.is_empty() => Some(s.clone()),
-                            _ => None,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let playlist = &playlist_data["playlist"];
+        let invalid = || json!({"code": 502, "message": "歌单曲目获取不完整，请重试"});
+        let Some(ids) = playlist.get("trackIds").and_then(Value::as_array) else {
+            return invalid();
+        };
+        if let Some(count) = playlist.get("trackCount") {
+            if count.as_u64() != Some(ids.len() as u64) {
+                return invalid();
+            }
+        }
+        let mut track_ids = Vec::with_capacity(ids.len());
+        for entry in ids {
+            let id = &entry["id"];
+            let Some(id) = id
+                .as_i64()
+                .or_else(|| id.as_str()?.parse::<i64>().ok())
+                .filter(|&id| id > 0)
+            else {
+                return invalid();
+            };
+            track_ids.push(id);
+        }
 
         let creator_name = playlist
             .get("creator")
@@ -1684,7 +1693,7 @@ impl NcmClient {
 
         let mut all_songs: Vec<Value> = Vec::new();
         for chunk in track_ids.chunks(1000) {
-            let ids_str = chunk.join(",");
+            let ids_str = chunk.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
             let url = format!("{}song/detail", self.api_base_url);
             let ts = now_millis().to_string();
             let req = match cookie.filter(|s| !s.is_empty()) {
@@ -1699,19 +1708,39 @@ impl NcmClient {
                     .query(&[("ids", ids_str.as_str()), ("timestamp", ts.as_str())]),
             };
 
-            if let Ok(resp) = self
+            let Ok(resp) = self
                 .with_real_ip(req)
                 .timeout(Duration::from_secs(20))
                 .send()
                 .await
-            {
-                if let Ok(batch_data) = resp.json::<Value>().await {
-                    if batch_data.get("code").and_then(Value::as_i64) == Some(200) {
-                        if let Some(songs) = batch_data.get("songs").and_then(Value::as_array) {
-                            all_songs.extend(songs.iter().cloned());
-                        }
-                    }
-                }
+            else {
+                return invalid();
+            };
+            if !resp.status().is_success() {
+                return invalid();
+            }
+            let Ok(batch) = resp.json::<Value>().await else {
+                return invalid();
+            };
+            let Some(songs) = batch.get("songs").and_then(Value::as_array) else {
+                return invalid();
+            };
+            if batch["code"] != 200 || songs.len() != chunk.len() {
+                return invalid();
+            }
+            // A successful HTTP response can still omit or reorder tracks.
+            let mut by_id: HashMap<i64, Vec<&Value>> = HashMap::new();
+            for song in songs {
+                let Some(id) = song.get("id").and_then(Value::as_i64) else {
+                    return invalid();
+                };
+                by_id.entry(id).or_default().push(song);
+            }
+            for id in chunk {
+                let Some(song) = by_id.get_mut(id).and_then(Vec::pop) else {
+                    return invalid();
+                };
+                all_songs.push(song.clone());
             }
         }
 
