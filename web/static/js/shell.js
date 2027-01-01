@@ -69,40 +69,24 @@ const action = name => '[data-shell-action="' + name + '"]';
 const show = (node, visible) => { node.hidden = node.inert = !visible; };
 const focus = node => node?.focus({ preventScroll: true });
 
-function bindSearch({ form, store, bus, sourceRegistry, queueCommands, signal, reveal, listen }) {
+function bindSearch({ form, store, bus, sourceRegistry, signal, reveal, listen }) {
     const input = form.querySelector('input');
     const chips = form.querySelector('.source-switch');
-    const quick = form.querySelector('[data-slot="search-quick"]');
-    const toggle = form.querySelector(action('quick-toggle'));
     const clearButton = form.querySelector(action('search-clear'));
-    const append = form.querySelector(action('quick-append'));
-    const play = form.querySelector(action('quick-now'));
     const state = () => store.get('search');
     const patch = values => store.update('search', s => ({ ...s, ...values }));
     const empty = { state: 'idle', query: '', page: 1, resultType: null, error: null, items: [],
         total: 0, hasMore: false, playlist: null, biliVideo: null };
-    let timer, controller, composing = false, ordering = false;
+    let timer, controller, composing = false;
 
-    function showQuick(open) {
-        show(quick, open);
-        toggle.setAttribute('aria-expanded', String(open));
-    }
-    function capacity() {
-        append.disabled = ordering || store.get('room').snapshot?.queue.length >= 500;
-        play.disabled = ordering;
-    }
     function render(s) {
         if (!composing && input.value !== s.draft) input.value = s.draft;
         input.placeholder = sources[s.source];
         form.setAttribute('aria-busy', String(s.state === 'loading'));
         clearButton.hidden = !s.draft;
-        toggle.hidden = !s.draft.trim();
         for (const btn of chips.querySelectorAll('button')) {
             btn.setAttribute('aria-pressed', String(s.source === btn.dataset.source));
         }
-        const playlist = s.source === 'playlist';
-        append.querySelector('span').textContent = playlist ? '整单加入' : '直接加入';
-        play.querySelector('span').textContent = playlist ? '替换播放' : '直接播放';
     }
     function cancel() {
         clearTimeout(timer);
@@ -110,7 +94,6 @@ function bindSearch({ form, store, bus, sourceRegistry, queueCommands, signal, r
     }
     function reset(source, draft = '') {
         cancel();
-        showQuick(false);
         patch({ ...empty, source, draft, requestId: state().requestId + 1 });
     }
     function clear() {
@@ -146,14 +129,13 @@ function bindSearch({ form, store, bus, sourceRegistry, queueCommands, signal, r
         const query = draft.trim();
         if (!query) return reset(source, draft);
         cancel();
-        // Mirror the registry's explicit-link precedence for the quick action labels.
+        // Explicit links take precedence over the selected source.
         const song = /music\.163\.com\/(?:#\/)?song\b|(?:^|\/)song\/\d+/i.test(query);
         const bili = isBiliQuery(query);
         const playlist = isPlaylistQuery(query);
         source = bili ? 'bili' : playlist ? 'playlist' : song ? 'ncm' : source;
         const requestId = state().requestId + 1;
         patch({ ...empty, draft, query, source, page, requestId, state: 'loading' });
-        showQuick(debounce && (song || bili || playlist || /^\d+$/.test(query)));
         const run = () => resolve(query, source, page, requestId);
         if (debounce) timer = setTimeout(run, 300);
         else return run();
@@ -166,27 +148,11 @@ function bindSearch({ form, store, bus, sourceRegistry, queueCommands, signal, r
         focus(input);
         input.select();
     }
-    async function order(mode) {
-        const { requestId, draft, source } = state();
-        if (ordering || !draft.trim()) return;
-        ordering = true;
-        capacity();
-        try {
-            const data = await queueCommands.quickOrder(draft, mode, { signal });
-            if (data && !signal.aborted && requestId === state().requestId && source === state().source && input.value === draft) clear();
-        } finally {
-            ordering = false;
-            if (!signal.aborted) capacity();
-        }
-    }
-
     listen(form, 'submit', event => {
         event.preventDefault();
-        if (composing) return;
-        showQuick(false);
-        return submit();
+        if (!composing) return submit();
     });
-    listen(input, 'compositionstart', () => { composing = true; cancel(); showQuick(false); });
+    listen(input, 'compositionstart', () => { composing = true; cancel(); });
     listen(input, 'compositionend', () => { composing = false; submit({}, true); });
     listen(input, 'input', event => {
         if (!composing && !event.isComposing) submit({}, true);
@@ -201,38 +167,57 @@ function bindSearch({ form, store, bus, sourceRegistry, queueCommands, signal, r
         focus(input);
     });
     listen(clearButton, 'click', clear);
-    listen(toggle, 'click', () => showQuick(quick.hidden));
-    listen(append, 'click', () => order('append'));
-    listen(play, 'click', () => order('play_now'));
-    listen(form.ownerDocument, 'pointerdown', event => {
-        if (!form.contains(event.target)) showQuick(false);
-    });
-    listen(form, 'focusout', event => {
-        if (event.relatedTarget && !form.contains(event.relatedTarget)) showQuick(false);
-    });
     signal.addEventListener('abort', cancel, { once: true });
     bus.on('search:focus', focusSource, { signal });
     bus.on('search:submit', payload => submit(payload), { signal });
     bus.on('search:clear', clear, { signal });
     store.subscribe('search', s => s, render, { signal, immediate: true });
-    store.subscribe('room', s => s.snapshot?.queue.length, capacity, { signal, immediate: true });
-    return {
-        focusSource,
-        dismiss() {
-            if (quick.hidden) return false;
-            showQuick(false);
-            focus(input);
-            return true;
-        }
-    };
+    return { focusSource };
 }
 
-function bindPlayer({ bar, mini, mobileControls, badge, tabs, store, api, queueCommands, signal, listen }) {
-    const controls = bar.querySelector('.playback-controls').cloneNode(true);
-    controls.removeAttribute('data-slot');
-    mobileControls.replaceChildren(controls, bar.querySelector('.player-bar__status').cloneNode(false));
-    const players = [bar, mobileControls, mini];
-    const covers = players.flatMap(node => [...node.querySelectorAll('img')]);
+function splitTrackTitle(raw) {
+    const full = String(raw ?? '');
+    const text = full.trim();
+    const single = { full, main: text, sub: '' };
+    const pairs = { '（': '）', '(': ')', '《': '》' };
+    const stack = [];
+    const starts = new Map();
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (pairs[ch]) stack.push(i);
+        else if ('）)》'.includes(ch)) {
+            const start = stack.pop();
+            if (start === undefined || pairs[text[start]] !== ch) return single;
+            starts.set(i, start);
+        }
+    }
+    if (stack.length) return single;
+    let left = 0, right = text.length - 1;
+    if (text[left] === '《' && starts.get(right) === left) { left++; right--; }
+    const notes = [];
+    while (right >= left) {
+        if (/\s/.test(text[right])) { right--; continue; }
+        if (!'）)'.includes(text[right])) break;
+        const start = starts.get(right);
+        const note = text.slice(start + 1, right).trim();
+        if (!note) return single;
+        notes.push(note);
+        right = start - 1;
+    }
+    const main = text.slice(left, right + 1).trim();
+    if (!main) return single;
+    if (notes.length) return { full, main, sub: notes.reverse().join(' · ') };
+    const match = /^([^《（(]+?)\s+(?:-|—|–|\||｜)\s+(.+)$/.exec(main);
+    return match ? { full, main: match[1].trim(), sub: match[2].trim() } : single;
+}
+
+function bindPlayer({ bar, store, api, queueCommands, signal, listen }) {
+    const img = bar.querySelector('.player-bar__cover img');
+    const titleField = bar.querySelector('[data-track-title]');
+    const metaField = bar.querySelector('[data-track-meta]');
+    const statusField = bar.querySelector('.player-bar__status');
+    const sourceBadge = bar.querySelector('[data-kind="source"]');
+    const toggle = bar.querySelector(action('panel-queue'));
     const commands = {
         'player-prev': () => queueCommands.control('prev', { signal }),
         'player-next': () => queueCommands.control('next', { signal }),
@@ -242,9 +227,9 @@ function bindPlayer({ bar, mini, mobileControls, badge, tabs, store, api, queueC
         'player-primary': () => store.get('room').snapshot?.current_index < 0
             ? queueCommands.jump(0, { signal }) : queueCommands.control('next', { signal })
     };
-    const buttons = players.flatMap(node => [...node.querySelectorAll('[data-shell-action^="player-"]')]);
+    const buttons = bar.querySelectorAll('[data-shell-action^="player-"]');
     for (const button of buttons) listen(button, 'click', commands[button.dataset.shellAction]);
-    for (const img of covers) listen(img, 'error', () => { img.hidden = true; });
+    listen(img, 'error', () => { img.hidden = true; });
 
     function render({ status, snapshot: room, sync, connection }) {
         const active = status === 'active' && !!room;
@@ -253,7 +238,7 @@ function bindPlayer({ bar, mini, mobileControls, badge, tabs, store, api, queueC
         const src = song?.source || (song?.bvid ? 'bili' : 'ncm');
         const title = song ? song.title || song.bvid || '歌曲 ' + song.song_id :
             !room ? '尚未创建房间' : count ? '暂无播放' : '队列为空';
-        const meta = song ? [song.artist, song.album].filter(Boolean).join(' · ') :
+        const meta = song ? song.artist || '' :
             count ? '选择队列中的曲目开始播放' : '搜索歌曲或粘贴链接点歌';
         const playing = active && !!song && connection === 'connected' && sync === 'synced';
         const seconds = Math.floor(song?.duration_ms / 1000);
@@ -264,44 +249,26 @@ function bindPlayer({ bar, mini, mobileControls, badge, tabs, store, api, queueC
             status === 'restoring' ? '正在恢复房间' : status === 'expired' ? '房间已过期' : title;
         const url = song && api.media.coverUrl(song.song_id, { picUrl: song.pic_url, source: src, size: '160y160' });
 
-        for (const img of covers) {
-            if (!url) {
-                img.removeAttribute('src');
-                img.hidden = true;
-            } else if (img.getAttribute('src') !== url) {
-                img.src = url;
-                img.hidden = false;
-                replayMotion(img, 'entering');
-            }
+        if (!url) {
+            img.removeAttribute('src');
+            img.hidden = true;
+        } else if (img.getAttribute('src') !== url) {
+            img.src = url;
+            img.hidden = false;
+            replayMotion(img, 'entering');
         }
-        for (const node of players) {
-            for (const [selector, text] of [['[data-track-title]', title], ['[data-track-meta]', meta], ['.player-bar__status', line]]) {
-                const field = node.querySelector(selector);
-                if (field && field.textContent !== text) field.title = field.textContent = text;
-            }
+        if (titleField.title !== title) {
+            titleField.title = title;
+            titleField.textContent = splitTrackTitle(title).main;
         }
-        const sourceBadge = bar.querySelector('[data-kind="source"]');
+        if (metaField.textContent !== meta) metaField.title = metaField.textContent = meta;
+        if (statusField.textContent !== line) statusField.title = statusField.textContent = line;
         sourceBadge.hidden = !song;
         sourceBadge.dataset.source = src;
         sourceBadge.textContent = src === 'bili' ? 'B站' : src === 'ncm_mv' ? '网易云 MV' : '网易云';
-        bar.querySelector('[data-kind="playing"]').hidden = !playing;
         bar.dataset.playing = String(playing);
         bar.querySelector('[data-player-count]').textContent = count;
-        bar.querySelector(action('panel-queue')).setAttribute('aria-label', '播放队列 ' + count + ' 项');
-        tabs.querySelector('[data-queue-count]').textContent = '(' + count + '/500)';
-        badge.hidden = bar.querySelector('.player-bar__room').hidden = !active;
-        const code = room?.room_code || '';
-        for (const block of [badge, bar]) {
-            block.querySelector('[data-room-code]').textContent = code;
-            const copy = block.querySelector(action('copy-room'));
-            copy.title = '复制房间号 ' + code;
-            copy.setAttribute('aria-label', copy.title + '，' + connections[connection]);
-        }
-        const label = badge.querySelector('[data-connection]');
-        label.dataset.connection = connection;
-        label.textContent = connections[connection];
-        badge.dataset.connection = connection;
-        badge.title = detail;
+        toggle.setAttribute('aria-label', '同步队列（' + count + '）');
         for (const button of buttons) {
             const name = button.dataset.shellAction;
             button.disabled = !active || (name !== 'player-mode' && count === 0) || (name === 'player-shuffle' && count < 2);
@@ -326,7 +293,7 @@ function bindPlayer({ bar, mini, mobileControls, badge, tabs, store, api, queueC
     store.subscribe('room', s => s, render, { signal, immediate: true });
 }
 
-export function createShell({ root, store, storage, api, overlays, bus, sourceRegistry, roomSession, queueCommands }) {
+export function createShell({ root, store, storage, api, overlays, bus, sourceRegistry, queueCommands }) {
     const doc = root.ownerDocument || root;
     const view = doc.defaultView;
     const owner = new AbortController();
@@ -338,23 +305,14 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
     const library = slot('library-pane');
     const main = slot('main-stage');
     const panel = slot('playback-pane');
-    const tabs = slot('panel-tabs');
-    const tabButtons = [...tabs.querySelectorAll('[role="tab"]')];
     const bar = slot('player-bar');
-    const mini = slot('mini-player');
-    const mobileControls = slot('mobile-controls');
-    const bottom = slot('bottom-nav');
-    const nav = slot('main-nav');
     const scrim = slot('drawer-scrim');
-    const shortcuts = slot('source-shortcuts');
     const appearance = slot('appearance-controls');
     const appearanceButton = top.querySelector(action('appearance'));
     const searchButton = top.querySelector(action('search-open'));
-    const shellAreas = [top, nav, bottom, bar, mini, panel.querySelector('header')];
-    const buttons = selector => shellAreas.flatMap(area => [...area.querySelectorAll(selector)]);
-    const modeButtons = buttons('[data-mode]');
-    const libraryButtons = buttons(action('library-toggle'));
-    const panelButtons = buttons(action('panel-stage') + ',' + action('panel-queue'));
+    const libraryButton = top.querySelector(action('library-toggle'));
+    const queueButton = bar.querySelector(action('panel-queue'));
+    const modeButtons = top.querySelectorAll('[data-mode]');
     const mobile = view.matchMedia('(width < 720px)');
     const desktop = view.matchMedia('(width >= 1100px)');
     const state = () => store.get('shell');
@@ -366,11 +324,8 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         try { Promise.resolve(fn(event)).catch(report); }
         catch (error) { report(error); }
     }, { signal });
-    const onAction = (name, fn) => {
-        for (const button of buttons(action(name))) listen(button, 'click', fn);
-    };
-    let search, returnTarget;
-    let desktopSection = 'stage';
+    let search;
+    let desktopSection = 'queue';
     const pageOffsets = { room: 0, login: 0 };
 
     function resize() {
@@ -382,36 +337,24 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
             libraryOpen: false, appearanceOpen: false, searchOpen: mobile.matches && form.contains(doc.activeElement) });
         if (restore && !desktop.matches) focus(main);
     }
-    function restoreFocus() {
-        const target = returnTarget;
-        returnTarget = null;
-        if (target?.isConnected && target.getClientRects().length) focus(target);
-        else focus(main);
-    }
     function closePanel() {
-        const restore = panel.contains(doc.activeElement) || mobile.matches;
+        const restore = panel.contains(doc.activeElement);
         patch({ activeSection: 'discover' });
-        if (restore) restoreFocus();
+        if (restore) focus(queueButton);
     }
-    function openPanel(section) {
-        if (section !== 'stage' && section !== 'queue') return;
-        if (!panel.contains(doc.activeElement)) returnTarget = doc.activeElement;
-        patch({ activeSection: section, libraryOpen: false, appearanceOpen: false, searchOpen: false });
-        focus(tabs.querySelector('[data-panel-target="' + section + '"]'));
+    function openPanel() {
+        patch({ activeSection: 'queue', libraryOpen: false, appearanceOpen: false, searchOpen: false });
+        if (!desktop.matches) focus(panel);
     }
     function openLibrary() {
-        if (desktop.matches) {
-            library.scrollTop = 0;
-            focus(library);
-            return;
+        if (!desktop.matches) {
+            patch({ libraryOpen: true, activeSection: 'discover', appearanceOpen: false, searchOpen: false });
         }
-        returnTarget = doc.activeElement;
-        patch({ libraryOpen: true, activeSection: 'discover', mode: 'room', appearanceOpen: false, searchOpen: false });
         focus(library);
     }
     function closeLibrary() {
         patch({ libraryOpen: false });
-        restoreFocus();
+        focus(libraryButton);
     }
     function setMode(mode) {
         const fromDrawer = !desktop.matches && library.contains(doc.activeElement);
@@ -424,7 +367,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
             setMode('room');
             closePanel();
             focus(main);
-        } else openPanel(name);
+        } else if (name === 'queue') openPanel();
     }
     function revealSearch(selecting) {
         patch({ mode: 'room', libraryOpen: false, appearanceOpen: false,
@@ -433,9 +376,8 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         main.scrollTop = 0;
     }
     function renderShell(s, previous) {
-        const open = s.activeSection !== 'discover';
-        const modal = s.viewport === 'mobile' && open;
-        const drawer = s.viewport === 'medium' && (open || s.libraryOpen);
+        const open = s.activeSection === 'queue';
+        const drawer = s.viewport !== 'desktop' && (open || s.libraryOpen);
         Object.assign(app.dataset, {
             view: s.mode, panel: open ? s.activeSection : 'closed', libraryOpen: s.libraryOpen,
             searchOpen: s.searchOpen, appearanceOpen: s.appearanceOpen
@@ -449,35 +391,16 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
             main.scrollTop = pageOffsets[s.mode];
         }
         for (const button of modeButtons) {
-            const active = button.dataset.mode === s.mode && !(bottom.contains(button) && (s.libraryOpen || open));
-            button.setAttribute('aria-current', active ? 'page' : 'false');
+            button.setAttribute('aria-current', button.dataset.mode === s.mode ? 'page' : 'false');
         }
-        for (const button of libraryButtons) {
-            button.setAttribute('aria-expanded', String(s.libraryOpen));
-            button.setAttribute('aria-current', s.libraryOpen ? 'page' : 'false');
-        }
-        for (const button of panelButtons) {
-            const selected = button.dataset.shellAction === 'panel-' + s.activeSection;
-            button.setAttribute('aria-pressed', String(selected));
-            if (bottom.contains(button)) button.setAttribute('aria-current', open ? 'page' : 'false');
-        }
-        for (const tab of tabButtons) {
-            const selected = tab.dataset.panelTarget === s.activeSection;
-            tab.setAttribute('aria-selected', String(selected));
-            tab.tabIndex = selected ? 0 : -1;
-            if (selected) panel.querySelector('#panel-body').setAttribute('aria-labelledby', tab.id);
-        }
+        libraryButton.setAttribute('aria-expanded', String(s.libraryOpen));
+        libraryButton.title = s.libraryOpen ? '收起房间控制台' : '打开房间控制台';
+        libraryButton.setAttribute('aria-label', libraryButton.title);
+        queueButton.setAttribute('aria-expanded', String(open));
+        queueButton.title = open ? '收起同步队列' : '展开同步队列';
         panel.inert = !open;
-        if (modal) {
-            panel.setAttribute('role', 'dialog');
-            panel.setAttribute('aria-modal', 'true');
-        } else {
-            panel.removeAttribute('role');
-            panel.removeAttribute('aria-modal');
-        }
         library.inert = s.viewport !== 'desktop' && !s.libraryOpen;
-        main.inert = modal || drawer || s.libraryOpen;
-        top.inert = mini.inert = bottom.inert = modal;
+        main.inert = drawer;
         scrim.hidden = !drawer;
         searchButton.setAttribute('aria-expanded', String(s.searchOpen));
         searchButton.querySelector('use').setAttribute('href', s.searchOpen ? '#i-x' : '#i-search');
@@ -487,12 +410,10 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         show(appearance, s.viewport === 'desktop' || s.appearanceOpen);
     }
 
-    function navigation(container, selector, attribute) {
+    function bindSourceNavigation(container) {
+        const selector = 'button';
         const items = [...container.querySelectorAll(selector)];
-        attachSlidingPill(container, selector, button => {
-            const value = button.getAttribute(attribute);
-            return value && value !== 'false';
-        }, { signal });
+        attachSlidingPill(container, selector, button => button.getAttribute('aria-pressed') === 'true', { signal });
         listen(container, 'keydown', event => {
             const index = items.indexOf(event.target);
             if (index < 0) return;
@@ -502,7 +423,6 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
             event.preventDefault();
             const button = items[(next + items.length) % items.length];
             focus(button);
-            if (container === tabs) openPanel(button.dataset.panelTarget);
         });
     }
     function escape(event) {
@@ -513,12 +433,10 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
             patch({ appearanceOpen: false });
             focus(appearanceButton);
         } else if (s.libraryOpen) closeLibrary();
-        else if (panel.contains(doc.activeElement) && s.activeSection !== 'discover') closePanel();
-        else if (search.dismiss()) { /* keep the search field open */ }
         else if (s.searchOpen) {
             patch({ searchOpen: false });
             focus(searchButton);
-        } else if (s.activeSection !== 'discover') closePanel();
+        } else if (s.activeSection === 'queue' && (!desktop.matches || panel.contains(doc.activeElement))) closePanel();
         else return;
         event.preventDefault();
     }
@@ -526,7 +444,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         resize();
         bindAppearance(root, storage, signal, patch);
         store.subscribe('shell', s => s, renderShell, { signal, immediate: true });
-        const locks = buttons('[data-lock]');
+        const locks = top.querySelectorAll('[data-lock]');
         store.subscribe('admin', s => s.status, status => {
             const unlocked = status === 'unlocked';
             for (const use of locks) {
@@ -534,27 +452,16 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
                 use.closest('button').title = unlocked ? '登录管理，已解锁' : '登录管理，未解锁';
             }
         }, { signal, immediate: true });
-        search = bindSearch({ form, store, bus, sourceRegistry, queueCommands, signal, reveal: revealSearch, listen });
-        bindPlayer({ bar, mini, mobileControls, badge: slot('room-mini'), tabs, store, api, queueCommands, signal, listen });
-
-        navigation(nav, 'button', 'aria-current');
-        navigation(bottom, 'button', 'aria-current');
-        navigation(tabs, '[role="tab"]', 'aria-selected');
-        navigation(slot('source-switch'), 'button', 'aria-pressed');
-        for (const button of modeButtons) listen(button, 'click', () => setMode(button.dataset.mode));
-        for (const tab of tabButtons) listen(tab, 'click', () => openPanel(tab.dataset.panelTarget));
-        for (const button of shortcuts.querySelectorAll('[data-source]')) {
-            listen(button, 'click', () => search.focusSource(button.dataset.source));
-        }
-        onAction('copy-room', () => roomSession.copyRoomCode());
-        onAction('library-toggle', () => state().libraryOpen ? closeLibrary() : openLibrary());
-        onAction('show-stage', () => openPanel('stage'));
-        onAction('panel-close', closePanel);
-        for (const name of ['stage', 'queue']) {
-            onAction('panel-' + name, () => state().activeSection === name ? closePanel() : openPanel(name));
-        }
-        onAction('appearance', () => patch({ appearanceOpen: !state().appearanceOpen }));
-        onAction('search-open', () => {
+        search = bindSearch({ form, store, bus, sourceRegistry, signal, reveal: revealSearch, listen });
+        bindPlayer({ bar, store, api, queueCommands, signal, listen });
+        bindSourceNavigation(slot('source-switch'));
+        for (const button of modeButtons) listen(button, 'click', () => {
+            setMode(button.dataset.mode === 'login' && state().mode !== 'login' ? 'login' : 'room');
+        });
+        listen(libraryButton, 'click', () => state().libraryOpen ? closeLibrary() : openLibrary());
+        listen(queueButton, 'click', () => state().activeSection === 'queue' ? closePanel() : openPanel());
+        listen(appearanceButton, 'click', () => patch({ appearanceOpen: !state().appearanceOpen }));
+        listen(searchButton, 'click', () => {
             if (state().searchOpen) patch({ searchOpen: false });
             else search.focusSource();
         });
@@ -567,7 +474,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         listen(doc, 'keydown', escape);
         listen(mobile, 'change', resize);
         listen(desktop, 'change', resize);
-        bus.on('panel:open', payload => openPanel(payload?.section), { signal });
+        bus.on('panel:open', openPanel, { signal });
         bus.on('panel:close', closePanel, { signal });
         bus.on('library:open', openLibrary, { signal });
     }
