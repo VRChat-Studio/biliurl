@@ -130,8 +130,7 @@ summary::-webkit-details-marker { display: none; }
 .icon--sm { --icon-size: var(--size-icon-sm); }
 .icon--lg { --icon-size: var(--size-icon-lg); }
 
-/* A pointer-opened modal can focus Cancel without matching :focus-visible. */
-:focus-visible, .dialog__cancel:focus {
+:focus-visible {
     outline: 3px solid var(--focus-color, var(--brand));
     outline-offset: 2px;
 }
@@ -150,7 +149,7 @@ summary::-webkit-details-marker { display: none; }
 }
 
 @media (forced-colors: active) {
-    :focus-visible, .dialog__cancel:focus { outline-color: Highlight; }
+    :focus-visible { outline-color: Highlight; }
     :is([aria-selected="true"], [aria-current="true"], [data-track="playing"]) {
         color: Highlight;
         text-decoration: underline;

@@ -166,10 +166,16 @@ md-outlined-text-field, md-outlined-select {
     --md-outlined-select-text-field-container-shape: var(--radius-md);
 }
 md-dialog {
+    min-inline-size: min(320px, calc(100vw - 32px));
+    max-inline-size: min(440px, calc(100vw - 32px));
     --md-dialog-container-color: var(--md-sys-color-surface-container-high);
     --md-dialog-container-shape: var(--radius-xl);
     --md-dialog-headline-color: var(--ink);
     --md-dialog-supporting-text-color: var(--muted);
+}
+md-dialog > .dialog__actions {
+    justify-content: flex-end;
+    gap: 8px;
 }
 md-menu {
     --md-menu-container-color: var(--md-sys-color-surface-container-high);

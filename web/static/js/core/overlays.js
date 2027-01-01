@@ -67,14 +67,15 @@ export function createOverlays({ root = document.body } = {}) {
             const no = make('md-text-button', 'dialog__cancel', cancel);
             const yes = make('md-filled-button', 'dialog__accept', accept);
             no.type = yes.type = 'button';
-            no.slot = yes.slot = 'actions';
-            no.setAttribute('autofocus', '');
             if (tone === 'danger') {
                 yes.classList.add('button--danger');
                 dialog.dataset.tone = tone;
             }
+            const actions = make('div', 'dialog__actions');
+            actions.slot = 'actions';
+            actions.append(no, yes);
             dialog.setAttribute('aria-label', title);
-            dialog.append(heading, content, no, yes);
+            dialog.append(heading, content, actions);
             const owner = attach(dialog, signal, value => {
                 resolve(value === true);
                 if (focus?.isConnected) focus.focus({ preventScroll: true });
