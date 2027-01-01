@@ -1,4 +1,6 @@
 import { createQrDisclosure } from '../shell.js';
+import { safeImageUrl } from '../core/dom.js';
+import { attachSlidingPill } from '../core/motion.js';
 
 export function createFeature(ctx) {
     const { store, signal, root, overlays, sessionStorage } = ctx;
@@ -18,9 +20,23 @@ export function createFeature(ctx) {
         const { status, user, error } = account();
         const line = find('.account-status');
         root.dataset.account = line.dataset.account = status;
-        line.textContent = user ? '已登录 · ' + user.name + (user.uid ? ' · UID ' + user.uid : '') :
+        line.textContent = user ? '已登录' :
             error || ({ checking: '正在检查网易云账号…', guest: '未登录网易云账号，请选择登录方式',
                 expired: '网易云登录已失效，请重新登录' })[status];
+        const row = find('.account-row');
+        row.hidden = row.inert = !user;
+        find('.account-row__name').textContent = user?.name || '';
+        find('.account-row__meta').textContent = user?.uid ? 'UID ' + user.uid : '';
+        const avatar = find('.account-row__avatar');
+        if (user?.face) {
+            if (avatar.getAttribute('src') !== user.face) {
+                avatar.hidden = false;
+                avatar.src = user.face;
+            }
+        } else {
+            avatar.hidden = true;
+            avatar.removeAttribute('src');
+        }
         find('[data-logout]').hidden = !user;
         find('[data-retry]').hidden = status !== 'error';
     }
@@ -40,7 +56,8 @@ export function createFeature(ctx) {
         }
         if (!active() || request !== serial) return;
         const user = data.code === 200 && (data.profile || data.account) ? {
-            name: data.profile?.nickname || '网易云用户', uid: data.account?.id || data.profile?.userId
+            name: data.profile?.nickname || '网易云用户', uid: data.account?.id || data.profile?.userId,
+            face: safeImageUrl(data.profile?.avatarUrl)
         } : null;
         store.update('ncmAccount', { user, status: user ? 'authenticated' : wasLoggedIn ? 'expired' : 'guest', error: null });
         return !!user;
@@ -107,7 +124,8 @@ export function createFeature(ctx) {
             toast(error.status === 404 ? '未找到可刷新的网易云 Cookie' : error.message, 'error');
             if (error.status === 404) await info();
         } finally {
-            busy = button.disabled = false;
+            busy = false;
+            if (active()) button.disabled = false;
         }
     }
 
@@ -136,7 +154,9 @@ export function createFeature(ctx) {
                 button.setAttribute('aria-pressed', String(button.dataset.method === method));
             }
         }
-        for (const form of root.querySelectorAll('form')) form.hidden = form.dataset.slot !== method + '-login';
+        for (const form of root.querySelectorAll('form')) {
+            form.hidden = form.inert = form.dataset.slot !== method + '-login';
+        }
         if (method === 'sms') countdown();
         if (method === 'qr') return qr.toggle();
     }
@@ -149,30 +169,37 @@ export function createFeature(ctx) {
                 <h2>网易云音乐</h2>
                 <div class="button-group">
                     <button class="button button--text" type="button" data-cookie>刷新 Cookie</button>
-                    <button class="button button--danger" type="button" data-logout hidden>退出网易云</button>
+                    <button class="button button--tonal button--danger" type="button" data-logout hidden>退出网易云</button>
                 </div>
             </header>
             <p class="account-status" data-slot="account-status" role="status"></p>
-            <button type="button" class="button" data-retry hidden>重试</button>
-            <div class="login-methods" data-slot="login-methods" role="group" aria-label="网易云登录方式">
+            <div class="account-row" data-slot="account-item" hidden inert>
+                <img class="account-row__avatar" alt="" referrerpolicy="no-referrer" hidden>
+                <div class="account-row__body">
+                    <strong class="account-row__name"></strong>
+                    <span class="account-row__meta"></span>
+                </div>
+            </div>
+            <button type="button" class="button button--outlined" data-retry hidden>重试</button>
+            <div class="login-methods segmented-control" data-slot="login-methods" role="group" aria-label="网易云登录方式">
                 <button type="button" class="segmented-control__item" data-method="qr" data-qr-trigger aria-controls="ncm-qr">扫码</button>
                 <button type="button" class="segmented-control__item" data-method="sms">短信</button>
                 <button type="button" class="segmented-control__item" data-method="password">密码</button>
                 <button type="button" class="segmented-control__item" data-method="cookie">Cookie</button>
             </div>
             <div class="qr-login" id="ncm-qr" data-slot="qr-login" data-open="false" inert></div>
-            <form class="login-form login-form--sms" data-slot="sms-login" method="post" hidden>
+            <form class="login-form login-form--sms" id="ncm-sms" data-slot="sms-login" method="post" hidden inert>
                 <label class="field">手机号<input class="field__control" type="tel" maxlength="11" inputmode="numeric" autocomplete="tel"></label>
                 <label class="field">短信验证码<input class="field__control" data-value maxlength="6" inputmode="numeric" autocomplete="one-time-code"></label>
                 <button type="button" class="button button--tonal" data-send>发送验证码</button>
                 <button type="submit" class="button button--filled">短信登录</button>
             </form>
-            <form class="login-form login-form--password" data-slot="password-login" method="post" hidden>
+            <form class="login-form login-form--password" id="ncm-password" data-slot="password-login" method="post" hidden inert>
                 <label class="field">手机号<input class="field__control" type="tel" maxlength="11" inputmode="numeric" autocomplete="username"></label>
                 <label class="field">网易云密码<input class="field__control" type="password" data-value autocomplete="current-password"></label>
                 <button type="submit" class="button button--filled">密码登录</button>
             </form>
-            <form class="login-form login-form--cookie" data-slot="cookie-login" method="post" hidden>
+            <form class="login-form login-form--cookie" id="ncm-cookie" data-slot="cookie-login" method="post" hidden inert>
                 <label class="field">完整的网易云 Cookie<textarea class="field__control" data-value autocomplete="off" spellcheck="false"></textarea></label>
                 <p class="field__hint">从浏览器开发者工具复制 Cookie，导入后立即刷新服务端缓存。</p>
                 <button type="submit" class="button button--filled">导入 Cookie</button>
@@ -188,7 +215,12 @@ export function createFeature(ctx) {
             success: info
         });
         ctx.subscribe('ncmAccount', s => s, ctx.requestRender);
+        ctx.listen(find('.account-row__avatar'), 'error', event => { event.currentTarget.hidden = true; });
+        attachSlidingPill(find('.login-methods'), '[data-method]',
+            button => button.getAttribute('aria-pressed') === 'true', { signal });
         for (const button of root.querySelectorAll('[data-method]')) {
+            button.setAttribute('aria-controls', 'ncm-' + button.dataset.method);
+            button.setAttribute('aria-pressed', 'false');
             ctx.listen(button, 'click', () => select(button.dataset.method));
         }
         for (const form of root.querySelectorAll('form')) ctx.listen(form, 'submit', login);
@@ -206,7 +238,11 @@ export function createFeature(ctx) {
         ctx.subscribe('shell', s => s.mode, mode => {
             if (mode === 'login') return info();
             qr.close();
-            for (const form of root.querySelectorAll('form')) form.reset();
+            for (const button of root.querySelectorAll('[data-method]')) button.setAttribute('aria-pressed', 'false');
+            for (const form of root.querySelectorAll('form')) {
+                form.reset();
+                form.hidden = form.inert = true;
+            }
         }, { immediate: true });
         countdown();
     }

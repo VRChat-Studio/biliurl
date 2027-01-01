@@ -16,6 +16,7 @@ export function createFeature(ctx) {
     const { root, store, services: { roomSession: service } } = ctx;
     const find = selector => root.querySelector(selector);
     const slot = key => find(`[data-slot="${key}"]`);
+    const show = (node, visible) => { node.hidden = node.inert = !visible; };
     let busy = false;
     let session;
     let cancelCopy;
@@ -24,12 +25,13 @@ export function createFeature(ctx) {
         const panel = slot('room-bind');
         const trigger = find('[data-action="bind"]');
         panel.dataset.open = String(open);
-        panel.inert = !open;
+        const restore = !open && panel.contains(root.ownerDocument.activeElement);
+        show(panel, open);
         trigger.setAttribute('aria-expanded', String(open));
         if (open) {
             find('#room-bind-name').value = service.getSnapshot()?.username || store.get('preferences').username;
             find('#room-bind-name').focus();
-        } else if (panel.contains(root.ownerDocument.activeElement)) trigger.focus();
+        } else if (restore) trigger.focus();
     }
 
     function tick() {
@@ -62,7 +64,7 @@ export function createFeature(ctx) {
         }
         if (status === 'error') fields.push('资源池更新失败 · ' + error);
         bar.firstElementChild.textContent = fields.join(' · ') || '正在读取服务器资源池';
-        bar.lastElementChild.hidden = status !== 'error';
+        show(bar.lastElementChild, status === 'error');
     }
 
     function render() {
@@ -70,17 +72,17 @@ export function createFeature(ctx) {
         const pending = busy || ['joining', 'creating'].includes(status) || (status === 'restoring' && sync === 'syncing');
         const prefs = store.get('preferences');
         root.dataset.room = status;
-        slot('room-setup').hidden = !!room;
-        slot('room-active').hidden = !room;
+        show(slot('room-setup'), !room);
+        show(slot('room-active'), !!room);
         const message = { creating: '正在申请房间号', joining: '正在加入房间', restoring: '正在恢复房间',
             expired: '原房间已过期或已关闭' }[status];
         slot('room-message').textContent = message ?? '';
-        slot('room-message').hidden = !message;
+        show(slot('room-message'), !!message);
         const label = slot('sync-status');
         label.dataset.sync = sync;
         label.textContent = [syncLabels[sync], syncError].filter(Boolean).join(' · ');
-        label.hidden = sync === 'idle';
-        find('[data-action="refresh"]').hidden = !['error', 'stale'].includes(sync);
+        show(label, sync !== 'idle');
+        show(find('[data-action="refresh"]'), ['error', 'stale'].includes(sync));
         for (const node of root.querySelectorAll('form input, form select, form button, .room-summary__actions button')) {
             node.disabled = pending;
         }
@@ -98,7 +100,6 @@ export function createFeature(ctx) {
         slot('room-connection').dataset.connection = connection;
         slot('room-connection').textContent = connections[connection];
         slot('room-user').dataset.user = room.username ? 'bound' : 'anonymous';
-        slot('room-user').dataset.kind = room.username ? 'bound' : 'user';
         slot('room-user').textContent = room.username ? '用户 ' + room.username : '匿名临时房间';
         slot('bind-label').textContent = room.username ? '切换用户' : '绑定用户';
         slot('quality').dataset.level = room.audio_level;
@@ -146,7 +147,7 @@ export function createFeature(ctx) {
         if (kind === 'create') return perform(() => service.createRoom({ username: find('#room-name').value }, { signal: ctx.signal }));
         if (kind === 'join') {
             const input = find('#room-join-code');
-            if (await perform(() => service.joinRoom(input.value, { signal: ctx.signal }))) input.value = '';
+            if (await perform(() => service.joinRoom(input.value, { signal: ctx.signal })) && !ctx.signal.aborted) input.value = '';
         } else if (kind === 'bind') {
             const input = find('#room-bind-name');
             if (!input.value.trim()) return input.focus();
@@ -155,7 +156,7 @@ export function createFeature(ctx) {
     }
 
     function mount() {
-        root.innerHTML = `<section class="room panel">
+        root.innerHTML = `<section class="room" aria-label="房间控制台">
           <div class="room-setup" data-slot="room-setup">
             <h2 class="room-setup__header">${icon('glasses')}VRChat 点歌房间</h2>
             <p class="room-setup__description">在 VRChat 中输入 4 位房间号即可同步队列。直接点歌也会自动申请房间。</p>
@@ -174,31 +175,32 @@ export function createFeature(ctx) {
               <button class="button button--filled room-setup__create" data-slot="room-create">申请 4 位房间号</button>
             </form>
             <form class="room-setup__join" data-slot="room-join" data-form="join">
-              <input class="field__control" id="room-join-code" inputmode="numeric" aria-label="已有房间号" placeholder="输入已有房间号" required>
+              <input class="field__control" id="room-join-code" inputmode="numeric" aria-label="已有房间号" placeholder="输入已有房间号" autocomplete="off" required>
               <button class="button button--tonal">加入房间</button>
             </form>
           </div>
           <div data-slot="room-message" role="status"></div>
-          <div class="room-summary" data-slot="room-active" hidden>
+          <div class="room-summary" data-slot="room-active" hidden inert>
+            <h2 class="room-summary__label">房间控制台</h2>
             <div class="room-summary__header">
-              <h2 class="room-summary__code" data-slot="room-code"></h2>
-              <button class="button button--tonal" data-action="copy">${icon('copy')}<span data-slot="copy-text">复制房间号</span></button>
+              <strong class="room-summary__code tabular-nums" data-numeric data-slot="room-code"></strong>
+              <button class="button button--tonal" data-action="copy" aria-label="复制房间号" title="复制房间号">${icon('copy')}<span data-slot="copy-text">复制房间号</span></button>
             </div>
             <div class="room-summary__meta">
               <span class="connection-status" data-slot="room-connection"></span>
-              <span class="connection-status__detail" data-slot="room-heartbeat"></span>
+              <span class="connection-status__detail room-summary__detail" data-slot="room-heartbeat" data-numeric></span>
             </div>
             <div class="room-summary__meta" data-slot="room-meta">
-              <span class="badge" data-slot="room-user"></span><span class="badge" data-kind="quality" data-slot="quality"></span>
+              <span class="badge" data-slot="room-user"></span><span class="badge" data-slot="quality"></span>
               <span class="room-summary__detail" data-slot="slots"></span>
             </div>
             <div class="room-summary__actions" data-slot="room-actions">
               <button class="button button--tonal" data-action="bind" aria-expanded="false" aria-controls="room-bind-content">${icon('users')}<span data-slot="bind-label"></span></button>
-              <button class="button" data-action="reopen">重新开放认领</button>
-              <button class="button" data-action="switch">换房</button>
-              <button class="button button--danger" data-action="close">关闭房间</button>
+              <button class="button button--outlined" data-action="reopen">重新开放认领</button>
+              <button class="button button--outlined" data-action="switch">换房</button>
+              <button class="button button--tonal button--danger" data-action="close">关闭房间</button>
             </div>
-            <div class="room-bind" id="room-bind-content" data-slot="room-bind" data-open="false" inert>
+            <div class="room-bind" id="room-bind-content" data-slot="room-bind" data-open="false" hidden inert>
               <form class="room-bind__inner" data-form="bind">
                 <input class="field__control" aria-label="要绑定的用户名" id="room-bind-name" maxlength="32" required>
                 <div class="room-bind__actions"><button class="button button--filled">确认绑定</button>
@@ -206,15 +208,20 @@ export function createFeature(ctx) {
               </form>
             </div>
           </div>
-          <div class="room-summary__meta"><span class="sync-status" data-slot="sync-status" role="status"></span>
-            <button class="button" data-action="refresh">重试同步</button></div>
-          <div class="pool-status" data-slot="pool-status"><span></span><button class="button" data-action="pool">重试</button></div>
+          <div class="room-summary__meta"><span class="sync-status badge" data-slot="sync-status" role="status"></span>
+            <button class="button button--text" data-action="refresh">重试同步</button></div>
+          <div class="pool-status" data-slot="pool-status"><span data-numeric></span><button class="button button--text" data-action="pool">重试</button></div>
         </section>`;
         ctx.listen(root, 'click', click);
         ctx.listen(root, 'submit', submit);
         ctx.listen(find('#room-quality'), 'change', e => service.setAudioLevel(e.target.value));
         ctx.listen(find('#room-name'), 'input', e => store.update('preferences', s => ({ ...s, username: e.target.value })));
-        ctx.listen(slot('room-bind'), 'keydown', e => { if (e.key === 'Escape') drawer(false); });
+        ctx.listen(slot('room-bind'), 'keydown', e => {
+            if (e.key === 'Escape' && !e.isComposing) {
+                e.preventDefault();
+                drawer(false);
+            }
+        });
         ctx.subscribe('room', s => s, render);
         ctx.subscribe('pool', s => s, renderPool);
         ctx.subscribe('preferences', s => s.audioLevel, render);

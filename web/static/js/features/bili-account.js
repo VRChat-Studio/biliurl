@@ -20,20 +20,26 @@ export function createFeature(ctx) {
             checking: '正在检查 B 站账号…', guest: '游客模式仍可点播，登录后可使用 1080P 和高码率。',
             expired: 'B 站登录已失效，请重新扫码', authenticated: '已登录'
         })[status];
-        find('[data-logout]').hidden = find('.account-row').hidden = !user;
+        const row = find('.account-row');
+        find('[data-logout]').hidden = row.hidden = row.inert = !user;
         const img = find('img.account-row__avatar');
+        find('.account-row__name').textContent = user?.name || '';
+        find('.account-row__meta').textContent = user?.uid ? 'UID ' + user.uid : '';
         if (!user) {
             img.removeAttribute('src');
             return;
         }
-        find('.account-row__name').textContent = user.name;
-        find('.account-row__meta').textContent = user.uid ? 'UID ' + user.uid : '';
         const level = find('[data-kind="level"]');
         level.hidden = !(user.level > 0);
         level.textContent = 'LV' + user.level;
         find('[data-kind="vip"]').hidden = !user.vip;
-        img.hidden = !user.face;
-        if (user.face) img.src = user.face;
+        if (!user.face) {
+            img.hidden = true;
+            img.removeAttribute('src');
+        } else if (img.getAttribute('src') !== user.face) {
+            img.hidden = false;
+            img.src = user.face;
+        }
     }
 
     async function info() {
@@ -58,7 +64,7 @@ export function createFeature(ctx) {
                 user: null, status: 'error', error: 'B 站账号检查失败，请刷新重试'
             });
         } finally {
-            if (serial === request) refresh.disabled = false;
+            if (active() && serial === request) refresh.disabled = false;
         }
     }
 
@@ -80,7 +86,7 @@ export function createFeature(ctx) {
         } catch (error) {
             if (active()) overlays.toast.show(error.message, 'error', { signal });
         } finally {
-            for (const button of buttons) button.disabled = false;
+            if (active()) for (const button of buttons) button.disabled = false;
         }
     }
 
@@ -92,11 +98,11 @@ export function createFeature(ctx) {
                 <h2>哔哩哔哩</h2>
                 <div class="button-group">
                     <button type="button" class="button button--text" data-info>刷新状态</button>
-                    <button type="button" class="button button--danger" data-logout hidden>退出 B 站</button>
+                    <button type="button" class="button button--tonal button--danger" data-logout hidden>退出 B 站</button>
                 </div>
             </header>
             <p class="account-status" data-slot="account-status" role="status"></p>
-            <div class="account-row" data-slot="account-item" hidden>
+            <div class="account-row" data-slot="account-item" hidden inert>
                 <img alt="" class="account-row__avatar" referrerpolicy="no-referrer" hidden>
                 <div class="account-row__body">
                     <strong class="account-row__name"></strong>
@@ -107,7 +113,7 @@ export function createFeature(ctx) {
                     </div>
                 </div>
             </div>
-            <button class="button button--filled" type="button" data-qr-trigger aria-controls="bili-qr">
+            <button class="button button--tonal" type="button" data-qr-trigger aria-controls="bili-qr">
                 <svg class="icon" aria-hidden="true"><use href="#i-qr-code"/></svg>扫码登录
             </button>
             <div class="qr-login" data-slot="qr-login" id="bili-qr" data-open="false" inert></div>`;

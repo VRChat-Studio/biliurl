@@ -12,7 +12,7 @@ export function createFeature(ctx) {
         if (!open && content.contains(root.ownerDocument.activeElement)) trigger.focus();
         trigger.setAttribute('aria-expanded', String(open));
         content.dataset.open = find('.disclosure').dataset.open = String(open);
-        content.inert = !open;
+        content.hidden = content.inert = !open;
         if (!open) {
             confirmation?.abort();
             find('.password-change__body').reset();
@@ -26,7 +26,9 @@ export function createFeature(ctx) {
         const pending = status === 'checking' || status === 'unlocking';
         const input = find('#admin-password');
         root.dataset.admin = status;
-        find('.admin-lock').hidden = unlocked;
+        const lock = find('.admin-lock');
+        lock.hidden = lock.inert = unlocked;
+        lock.setAttribute('aria-busy', String(pending));
         find('[data-privileged]').hidden = find('[data-privileged]').inert = !unlocked;
         find('.admin-lock__error').textContent = status === 'expired'
             ? '管理员会话已过期，请重新输入管理密码。' : error || '';
@@ -65,11 +67,11 @@ export function createFeature(ctx) {
                 accept: '确认修改', tone: 'danger', signal: dialog.signal
             });
             if (!accepted || dialog.signal.aborted || signal.aborted || admin().epoch !== epoch) return;
-            if (await adminSession.changePassword({ currentPassword, newPassword }, { signal })) {
+            if (await adminSession.changePassword({ currentPassword, newPassword }, { signal }) && !signal.aborted) {
                 notify('密码已修改，请使用新密码重新解锁');
             }
         } finally {
-            button.disabled = false;
+            if (!signal.aborted) button.disabled = false;
             confirmation = undefined;
         }
     }
@@ -78,8 +80,8 @@ export function createFeature(ctx) {
         root.innerHTML = `
             <section class="admin-lock panel" data-slot="admin-lock">
                 <svg class="icon icon--lg" aria-hidden="true"><use href="#i-lock-keyhole"/></svg>
-                <h2>管理员登录验证</h2>
-                <p class="field__hint">管理服务端账号及修改密码需要验证。VR 点歌无需密码。</p>
+                <h2>登录管理</h2>
+                <p class="field__hint">输入管理密码即可管理音源账号。VR 点歌无需验证。</p>
                 <form class="admin-lock__form" method="post">
                     <label class="field" for="admin-password">管理密码
                         <input class="field__control" type="password" id="admin-password" autocomplete="current-password" aria-describedby="admin-error">
@@ -90,14 +92,16 @@ export function createFeature(ctx) {
             </section>
             <div data-privileged hidden inert>
                 <header class="admin-toolbar" data-slot="admin-toolbar">
-                    <h2>管理员已解锁</h2>
-                    <button class="button button--danger" type="button" data-logout>退出管理</button>
+                    <h2>账号与安全</h2>
+                    <button class="button button--outlined" type="button" data-logout>
+                        <svg class="icon" aria-hidden="true"><use href="#i-log-out"/></svg>退出管理
+                    </button>
                 </header>
                 <section class="password-change disclosure panel" data-slot="password-change" data-open="false">
                     <button class="disclosure__trigger" aria-controls="password-content" aria-expanded="false" type="button">
                         修改管理密码<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg>
                     </button>
-                    <div class="disclosure__content" id="password-content" data-open="false" inert>
+                    <div class="disclosure__content" id="password-content" data-open="false" hidden inert>
                         <div>
                             <form class="password-change__body" method="post">
                                 <label class="field">当前密码<input id="current-password" class="field__control" type="password" autocomplete="current-password"></label>
@@ -124,16 +128,22 @@ export function createFeature(ctx) {
                 input.focus();
                 return;
             }
-            if (await adminSession.unlock(input.value.trim())) {
+            if (await adminSession.unlock(input.value.trim()) && !signal.aborted) {
                 ctx.storage.remove('access_hash');
                 notify('登录管理已解锁');
             } else if (!signal.aborted && visible()) input.select();
         });
         ctx.listen(find('[data-logout]'), 'click', async () => {
-            if (await adminSession.logout()) notify('已退出登录管理');
+            if (await adminSession.logout() && !signal.aborted) notify('已退出登录管理');
         });
         ctx.listen(find('.disclosure__trigger'), 'click', () => expand(find('#password-content').inert));
         ctx.listen(find('.password-change__body'), 'submit', change);
+        ctx.listen(find('#password-content'), 'keydown', event => {
+            if (event.key === 'Escape' && !event.isComposing) {
+                event.preventDefault();
+                expand(false);
+            }
+        });
         ctx.subscribe('admin', s => s, ctx.requestRender);
         ctx.subscribe('shell', s => s.mode, mode => {
             if (mode === 'login') ctx.requestRender();
