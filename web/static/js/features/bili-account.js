@@ -113,10 +113,13 @@ export function createFeature(ctx) {
                     </div>
                 </div>
             </div>
-            <md-filled-tonal-button type="button" data-qr-trigger aria-controls="bili-qr">
-                <svg slot="icon" class="icon" aria-hidden="true"><use href="#i-qr-code"/></svg>扫码登录
-            </md-filled-tonal-button>
-            <div class="qr-login" data-slot="qr-login" id="bili-qr" data-open="false" inert></div>`;
+            <div class="contextual-group">
+                <md-filled-tonal-button type="button" data-qr-trigger aria-controls="bili-qr">
+                    <svg slot="icon" class="icon" aria-hidden="true"><use href="#i-qr-code"/></svg>扫码登录
+                </md-filled-tonal-button>
+                <div class="qr-login contextual-drawer" data-slot="qr-login" id="bili-qr"
+                    data-open="false" aria-hidden="true" inert></div>
+            </div>`;
         qr = createQrDisclosure(ctx, {
             label: '哔哩哔哩', lifetime: 180000,
             async generate(signal) {
@@ -126,6 +129,12 @@ export function createFeature(ctx) {
             check: api.poll, states: { 86101: 'waiting', 86090: 'scanned', 0: 'success', 86038: 'expired' },
             success: info
         });
+        // The shared QR controller creates the inner wrapper and owns data-open and inert.
+        const drawer = find('#bili-qr');
+        drawer.firstElementChild.classList.add('contextual-drawer__inner');
+        const observer = new MutationObserver(() => drawer.setAttribute('aria-hidden', String(drawer.inert)));
+        observer.observe(drawer, { attributeFilter: ['data-open'] });
+        ctx.onDispose(() => observer.disconnect());
         ctx.listen(find('[data-info]'), 'click', info);
         ctx.listen(find('[data-logout]'), 'click', logout);
         ctx.listen(find('[data-qr-trigger]'), 'click', qr.toggle);

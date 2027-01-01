@@ -8,6 +8,7 @@ const labels = { play_next: '插播', mv_append: 'MV 入队', mv_play_now: '播�
 const actionIcons = { play_next: 'skip-forward', mv_append: 'plus', mv_play_now: 'video' };
 const badgeLabels = { unblock: '解灰', vip: 'VIP', mv: 'MV', lossless: '无损' };
 const recentKey = 'vrc_recent_tracks';
+const recentCard = '.track-card[data-shelf="recent"]';
 const show = (node, visible) => { node.hidden = node.inert = !visible; };
 
 // Local to both renderers so a failed feature import cannot take down its sibling.
@@ -188,7 +189,7 @@ export function createFeature(ctx) {
         picUrl: item.sourceData?.pic_url || item.picUrl || item.pic_url || item.cover,
         source: item.source, size: '320y320'
     });
-    let home, results, scroll, filters, rendered, renderedFilter;
+    let home, recentSection, results, scroll, filters, rendered, renderedFilter;
     let activeFilter = 'all';
     let visibleItems = [];
     let recent = readRecent(storage);
@@ -200,8 +201,10 @@ export function createFeature(ctx) {
         for (const button of root.querySelectorAll('[data-action="append"], [data-action="import"], [data-action="append_all"]')) {
             button.disabled = atLimit || (button.dataset.action !== 'append' && !collection?.children.length);
         }
-        for (const card of home.querySelectorAll('.track-card')) {
-            card.tabIndex = atLimit ? -1 : 0;
+        for (const card of recentSection.querySelectorAll(recentCard)) {
+            // The context menu remains available even when the queue is full.
+            card.setAttribute('aria-keyshortcuts', (atLimit ? '' : 'Enter Space ') + 'Shift+F10 ContextMenu');
+            card.setAttribute('aria-description', atLimit ? '队列已满，可打开操作菜单' : '按 Enter 或空格加入队列');
             card.querySelector('md-ripple').disabled = atLimit;
         }
     }
@@ -209,7 +212,7 @@ export function createFeature(ctx) {
     function recentCards(items) {
         return `<div class="shelf-grid">${items.map((item, index) => `
             <article class="track-card" data-shelf="recent" data-index="${index}" data-media="${item.bvid ? 'video' : 'audio'}"
-                aria-label="加入队列 ${esc(item.title)}" aria-keyshortcuts="Enter Space">
+                tabindex="0" aria-haspopup="menu" aria-label="${esc(item.title)}">
                 <md-ripple></md-ripple>
                 <md-focus-ring inset></md-focus-ring>
                 <div class="track-card__cover">
@@ -228,9 +231,8 @@ export function createFeature(ctx) {
     }
 
     function renderRecent() {
-        const section = find('[data-slot="recent-tracks"]');
-        section.innerHTML = `<header class="shelf__header">
-            <h3 class="shelf__title">最近常点</h3>
+        recentSection.innerHTML = `<header class="shelf__header">
+            <h3 class="shelf__title" tabindex="-1">最近常点</h3>
             ${recent.length ? '<md-text-button data-action="clear-recent">清空记录</md-text-button>' : ''}
             </header>${recent.length ? recentCards(recent.slice(0, 4)) : '<p class="field__hint">点播后，常听的曲目会显示在这里。</p>'}`;
         capacity();
@@ -367,6 +369,41 @@ export function createFeature(ctx) {
         }, mode);
     }
 
+    async function recentMenu(event) {
+        const card = event.target.closest(recentCard);
+        if (!card) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat || card.closest('[inert], [hidden]')) return;
+        const item = recent[Number(card.dataset.index)];
+        if (!item) return;
+        const key = keyOf(item);
+        let { clientX: x, clientY: y } = event;
+        if (event.type === 'keydown') {
+            const rect = card.getBoundingClientRect();
+            x = rect.left + rect.width / 2;
+            y = rect.top + rect.height / 2;
+        }
+        const action = await overlays.popover.openAt(x, y, [
+            { id: 'play', label: '立即播放', icon: 'play' },
+            { id: 'enqueue', label: '加入队列', icon: 'plus', disabled: full() },
+            { id: 'remove', label: '从最近常点移除', icon: 'trash-2', tone: 'danger' }
+        ], { signal });
+        if (!action || signal.aborted || recentSection.closest('[inert], [hidden]')) return;
+        // A successful order can re-rank the entire shelf while the menu is open.
+        const index = recent.findIndex(entry => keyOf(entry) === key);
+        if (index < 0) return;
+        const current = recent[index];
+        if (action === 'play') return replay(current, 'play_now');
+        if (action === 'enqueue') return replay(current, 'append');
+        if (action !== 'remove') return;
+        saveRecent(recent.filter((_, i) => i !== index));
+        const cards = recentSection.querySelectorAll(recentCard);
+        const next = cards[Math.min(index, cards.length - 1)] ?? recentSection.querySelector('.shelf__title');
+        next.focus({ preventScroll: true });
+        overlays.toast.show(`已从最近常点移除「${current.title}」`, 'success', { signal });
+    }
+
     async function click(event) {
         const button = event.target.closest('[data-action], [data-query], [data-filter]');
         if (button?.disabled || event.target.closest('[inert]')) return;
@@ -454,12 +491,16 @@ export function createFeature(ctx) {
         scroll = find('.stage__body');
         filters = find('[data-slot="source-filters"]');
         home = find('.discovery-home');
+        recentSection = find('[data-slot="recent-tracks"]');
         results = find('.search-results');
         ctx.listen(root, 'click', click);
-        ctx.listen(home, 'keydown', event => {
-            if (!event.target.matches('.track-card') || event.isComposing || !['Enter', ' '].includes(event.key)) return;
+        ctx.listen(recentSection, 'contextmenu', recentMenu, true);
+        ctx.listen(recentSection, 'keydown', event => {
+            if (event.isComposing || event.defaultPrevented) return;
+            if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) return recentMenu(event);
+            if (!event.target.matches(recentCard) || !['Enter', ' '].includes(event.key)) return;
             event.preventDefault();
-            if (!event.repeat) event.target.click();
+            if (!event.repeat && !full()) event.target.click();
         });
         ctx.listen(root, 'error', event => {
             const img = event.target;

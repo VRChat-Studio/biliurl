@@ -37,8 +37,9 @@ export function createOverlays({ root = document.body } = {}) {
     const make = (tag, className, text) => element(tag, { document: doc, className, text });
     const toasts = new Map();
     const cleanups = new Set();
+    let closeMenu;
 
-    function attach(node, signal, onClose, animated = false) {
+    function attach(node, signal, onClose, { parent = root, animated = false } = {}) {
         const owner = new AbortController();
         let timer;
         const finish = value => {
@@ -47,12 +48,15 @@ export function createOverlays({ root = document.body } = {}) {
             signal?.removeEventListener('abort', abort);
             owner.abort();
             // An owning feature can be disposed while a Material surface is open.
-            if (node.open) {
-                node.quick = true;
-                node.close();
+            try {
+                if (node.open) {
+                    node.quick = true;
+                    node.close();
+                }
+            } finally {
+                node.remove();
+                onClose(value);
             }
-            node.remove();
-            onClose(value);
         };
         const abort = () => finish();
         const close = value => {
@@ -67,19 +71,18 @@ export function createOverlays({ root = document.body } = {}) {
             });
             timer = setTimeout(() => finish(value), 220);
         };
-        root.append(node);
+        parent.append(node);
         cleanups.add(abort);
         signal?.addEventListener('abort', abort, { once: true });
         return { close, signal: owner.signal };
     }
 
-    async function showSurface(surface, owner, reject) {
+    async function showSurface(surface, owner) {
         try {
             surface.quick = reducedMotion();
             await surface.show();
         } catch (error) {
-            reject(error);
-            owner.close();
+            owner.close({ error });
         }
     }
 
@@ -106,53 +109,94 @@ export function createOverlays({ root = document.body } = {}) {
             actions.append(no, yes);
             dialog.setAttribute('aria-label', title);
             dialog.append(heading, content, actions);
-            const owner = attach(dialog, signal, value => {
-                resolve(value === true);
+            const owner = attach(dialog, signal, ({ accepted = false, error } = {}) => {
+                if (error) reject(error);
+                else resolve(accepted);
                 if (focus?.isConnected) focus.focus({ preventScroll: true });
             });
             const options = { signal: owner.signal };
             no.addEventListener('click', () => dialog.close('cancel'), options);
             yes.addEventListener('click', () => dialog.close('accept'), options);
-            dialog.addEventListener('closed', () => owner.close(dialog.returnValue === 'accept'), options);
-            showSurface(dialog, owner, reject);
+            dialog.addEventListener('closed', () => owner.close({ accepted: dialog.returnValue === 'accept' }), options);
+            showSurface(dialog, owner);
         });
     }
 
-    // Resolves to the selected action id, or undefined on dismissal.
-    function open(anchor, actions, { signal } = {}) {
+    function menuIcon(name, slot) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = doc.createElementNS(ns, 'svg');
+        svg.setAttribute('slot', slot);
+        svg.setAttribute('class', slot === 'end' ? 'icon popover-menu__check' : 'icon');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('focusable', 'false');
+        const use = doc.createElementNS(ns, 'use');
+        use.setAttribute('href', '#i-' + name);
+        svg.append(use);
+        return svg;
+    }
+
+    function pointAnchor(menu, { x, y }) {
+        const { innerWidth, innerHeight } = doc.defaultView;
+        const clamp = (value, size) => {
+            const margin = Math.min(8, Math.max(0, (size - 1) / 2));
+            return Math.max(margin, Math.min(Number.isFinite(value) ? value : size / 2, size - margin - 1));
+        };
+        const left = clamp(x, innerWidth);
+        const top = clamp(y, innerHeight);
+        const above = top > innerHeight / 2;
+        const side = (left > innerWidth / 2) !== (doc.dir === 'rtl') ? 'end' : 'start';
+        menu.setAttribute('anchor-corner', (above ? 'start-' : 'end-') + side);
+        menu.setAttribute('menu-corner', (above ? 'end-' : 'start-') + side);
+        // The host defaults to display:contents, so z-index alone cannot lift it above toasts.
+        Object.assign(menu.style, { display: 'block', position: 'fixed', zIndex: 'var(--z-menu, 40)' });
+        const anchor = make('span', 'context-menu-anchor');
+        anchor.setAttribute('aria-hidden', 'true');
+        Object.assign(anchor.style, {
+            position: 'fixed', width: '1px', height: '1px', left: left + 'px', top: top + 'px',
+            opacity: '0', pointerEvents: 'none'
+        });
+        return anchor;
+    }
+
+    // Both entry points resolve to the selected action id, or undefined on dismissal.
+    function openMenu(anchor, actions, signal, point) {
         if (signal?.aborted) return Promise.resolve();
+        closeMenu?.();
         return new Promise((resolve, reject) => {
             const menu = make('md-menu', 'popover-menu overflow-menu');
             menu.setAttribute('positioning', 'fixed');
+            const focus = point ? doc.activeElement : anchor;
+            // Coordinate menus must escape the bounded, scrolling toast stack.
+            const parent = point ? doc.body : root;
+            if (point) anchor = pointAnchor(menu, point);
             menu.anchorElement = anchor;
             let selected;
-            const owner = attach(menu, signal, value => {
-                anchor.setAttribute('aria-expanded', 'false');
-                resolve(value);
-                if (anchor.isConnected) anchor.focus({ preventScroll: true });
-            });
+            const owner = attach(menu, signal, ({ action, error } = {}) => {
+                closeMenu = undefined;
+                if (point) anchor.remove();
+                else anchor.setAttribute('aria-expanded', 'false');
+                if (error) reject(error);
+                else resolve(action);
+                if (focus?.isConnected && !focus.closest('[inert]')) focus.focus({ preventScroll: true });
+            }, { parent });
+            closeMenu = owner.close;
             const options = { signal: owner.signal };
-            anchor.setAttribute('aria-expanded', 'true');
+            if (point) parent.append(anchor);
+            else anchor.setAttribute('aria-expanded', 'true');
             for (const action of actions) {
                 const item = make('md-menu-item', 'popover-menu__item');
                 item.dataset.action = action.id;
                 item.disabled = !!action.disabled;
                 if (action.tone) item.dataset.tone = action.tone;
-                if (action.icon) {
-                    const ns = 'http://www.w3.org/2000/svg';
-                    const svg = doc.createElementNS(ns, 'svg');
-                    svg.setAttribute('slot', 'start');
-                    svg.setAttribute('class', 'icon');
-                    svg.setAttribute('aria-hidden', 'true');
-                    svg.setAttribute('focusable', 'false');
-                    const use = doc.createElementNS(ns, 'use');
-                    use.setAttribute('href', '#i-' + action.icon);
-                    svg.append(use);
-                    item.append(svg);
-                }
+                if (action.icon) item.append(menuIcon(action.icon, 'start'));
                 const label = make('span', null, action.label);
                 label.slot = 'headline';
                 item.append(label);
+                if (action.selected === true || action.tone === 'selected') {
+                    item.dataset.selected = 'true';
+                    item.setAttribute('aria-current', 'true');
+                    item.append(menuIcon('check', 'end'));
+                }
                 // In quick mode the menu can finish closing before click bubbles.
                 item.addEventListener('close-menu', event => {
                     const { kind, key } = event.detail.reason;
@@ -169,9 +213,24 @@ export function createOverlays({ root = document.body } = {}) {
                 }, options);
                 menu.append(item);
             }
-            menu.addEventListener('closed', () => owner.close(selected), options);
-            showSurface(menu, owner, reject);
+            menu.addEventListener('closed', () => owner.close({ action: selected }), options);
+            // Material moves focus into the menu only after its opening animation.
+            doc.addEventListener('keydown', event => {
+                if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented ||
+                    event.composedPath().includes(menu)) return;
+                event.preventDefault();
+                owner.close();
+            }, { ...options, capture: true });
+            showSurface(menu, owner);
         });
+    }
+
+    function open(anchor, actions, { signal } = {}) {
+        return openMenu(anchor, actions, signal);
+    }
+
+    function openAt(x, y, actions, { signal } = {}) {
+        return openMenu(null, actions, signal, { x, y });
     }
 
     function update(id, message, type = 'loading') {
@@ -202,7 +261,7 @@ export function createOverlays({ root = document.body } = {}) {
         const owner = attach(node, signal, () => {
             clearTimeout(toasts.get(id)?.timer);
             toasts.delete(id);
-        }, true);
+        }, { animated: true });
         toasts.set(id, { node, body, progress, close: owner.close });
         dismiss.addEventListener('click', owner.close);
         minimize.addEventListener('click', () => {
@@ -231,7 +290,7 @@ export function createOverlays({ root = document.body } = {}) {
     }
 
     return {
-        dialog: { confirm }, popover: { open },
+        dialog: { confirm }, popover: { open, openAt },
         toast: { show, update, dismiss: id => toasts.get(id)?.close() },
         dispose() { for (const close of cleanups) close(); }
     };

@@ -12,7 +12,8 @@ export function createFeature(ctx) {
         if (!open && content.contains(root.ownerDocument.activeElement)) trigger.focus();
         trigger.setAttribute('aria-expanded', String(open));
         content.dataset.open = find('.disclosure').dataset.open = String(open);
-        content.hidden = content.inert = !open;
+        content.inert = !open;
+        content.setAttribute('aria-hidden', String(!open));
         if (!open) {
             confirmation?.abort();
             find('.password-change__body').reset();
@@ -96,14 +97,14 @@ export function createFeature(ctx) {
                         <svg slot="icon" class="icon" aria-hidden="true"><use href="#i-log-out"/></svg>退出管理
                     </md-outlined-button>
                 </header>
-                <section class="password-change disclosure panel" data-slot="password-change" data-open="false">
+                <section class="password-change disclosure panel contextual-group" data-slot="password-change" data-open="false">
                     <button class="disclosure__trigger" aria-controls="password-content" aria-expanded="false" type="button">
                         <md-ripple></md-ripple>
                         <md-focus-ring></md-focus-ring>
                         修改管理密码<svg slot="icon" class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg>
                     </button>
-                    <div class="disclosure__content" id="password-content" data-open="false" hidden inert>
-                        <div>
+                    <div class="disclosure__content contextual-drawer" id="password-content" data-open="false" aria-hidden="true" inert>
+                        <div class="contextual-drawer__inner">
                             <form class="password-change__body" method="post">
                                 <md-outlined-text-field type="password" id="current-password" label="当前密码"
                                     autocomplete="current-password"></md-outlined-text-field>

@@ -20,18 +20,68 @@ export function createFeature(ctx) {
     let busy = false;
     let session;
     let cancelCopy;
+    let cancelJoinFocus;
+    let qualityMenu;
 
-    function drawer(open) {
+    // These layers stay mounted throughout both directions of the CSS transition.
+    function activate(node, active) {
+        node.inert = !active;
+        node.setAttribute('aria-hidden', String(!active));
+    }
+
+    function setJoining(joining, restore = true) {
+        const bar = slot('setup-action-bar');
+        const input = find('#room-join-code');
+        cancelJoinFocus?.();
+        bar.dataset.joining = String(joining);
+        activate(slot('setup-buttons'), !joining);
+        activate(find('#room-join-form'), joining);
+        input.setCustomValidity('');
+        if (joining) {
+            cancelJoinFocus = ctx.timeout(() => input.focus({ preventScroll: true }), 60);
+        } else {
+            input.value = '';
+            if (restore) find('[data-action="join-open"]').focus({ preventScroll: true });
+        }
+    }
+
+    function setBinding(open, restore = true) {
         const panel = slot('room-bind');
         const trigger = find('[data-action="bind"]');
         panel.dataset.open = String(open);
-        const restore = !open && panel.contains(root.ownerDocument.activeElement);
-        show(panel, open);
+        activate(panel, open);
         trigger.setAttribute('aria-expanded', String(open));
         if (open) {
             find('#room-bind-name').value = service.getSnapshot()?.username || store.get('preferences').username;
             find('#room-bind-name').focus();
-        } else if (restore) trigger.focus();
+        } else if (restore) trigger.focus({ preventScroll: true });
+    }
+
+    async function chooseQuality(trigger) {
+        const room = service.getSnapshot();
+        if (!room || qualityMenu || busy) return;
+        qualityMenu = new AbortController();
+        const signal = AbortSignal.any([ctx.signal, qualityMenu.signal]);
+        const items = Object.entries(levels).map(([id, label]) => ({
+            id, label, selected: id === room.audio_level
+        }));
+        let choice;
+        trigger.setAttribute('aria-expanded', 'true');
+        try {
+            choice = await ctx.overlays.popover.open(trigger, items, { signal });
+        } finally {
+            qualityMenu = null;
+            trigger.setAttribute('aria-expanded', 'false');
+        }
+        const current = service.getSnapshot();
+        if (signal.aborted || !choice || !current || current.session_id !== room.session_id ||
+            current.room_id !== room.room_id || current.audio_level === choice) return;
+        const updated = await perform(() => service.setAudioLevel(choice, { signal: ctx.signal }));
+        if (ctx.signal.aborted || session !== room.session_id) return;
+        if (updated?.audio_level === choice) {
+            ctx.overlays.toast.show('已切换为「' + levels[choice] + '」', 'success', { signal: ctx.signal });
+        }
+        if (root.ownerDocument.activeElement === root.ownerDocument.body) trigger.focus({ preventScroll: true });
     }
 
     function tick() {
@@ -87,16 +137,17 @@ export function createFeature(ctx) {
         show(label, sync !== 'idle');
         show(find('[data-action="refresh"]'), ['error', 'stale'].includes(sync));
         for (const node of root.querySelectorAll(
-            'md-outlined-text-field, md-outlined-select, md-filled-button, md-filled-tonal-button, md-outlined-button, md-text-button'
+            'md-outlined-text-field, md-filled-button, md-filled-tonal-button, md-outlined-button, md-text-button, #room-join-code, .room-quality-trigger'
         )) {
             node.disabled = pending;
         }
         if (find('#room-name') !== root.ownerDocument.activeElement) find('#room-name').value = prefs.username;
-        find('#room-quality').value = levels[prefs.audioLevel] ? prefs.audioLevel : 'standard';
         renderPool();
         if (session !== room?.session_id) {
             session = room?.session_id;
-            drawer(false);
+            qualityMenu?.abort();
+            setBinding(false, false);
+            setJoining(false, false);
             cancelCopy?.();
             slot('copy-text').textContent = '复制房间号';
         }
@@ -108,8 +159,9 @@ export function createFeature(ctx) {
         slot('room-user').dataset.user = room.username ? 'bound' : 'anonymous';
         slot('room-user').textContent = room.username ? '用户 ' + room.username : '匿名临时房间';
         slot('bind-label').textContent = room.username ? '切换用户' : '绑定用户';
-        slot('quality').dataset.level = room.audio_level;
-        slot('quality').textContent = '优先使用' + (levels[room.audio_level] || room.audio_level);
+        const level = room.audio_level ?? 'standard';
+        slot('quality').dataset.level = level;
+        slot('quality-label').textContent = levels[level] || level;
         slot('slots').textContent = [['通信', room.comm_slot], ['音频', room.audio_slot], ['封面', room.cover_slot]]
             .map(([name, id]) => name + (id != null && id >= 0 ? ' #' + id : '未分配')).join(' · ');
         tick();
@@ -128,10 +180,14 @@ export function createFeature(ctx) {
 
     async function click(event) {
         const button = event.target.closest('[data-action]');
-        if (!button || button.disabled) return;
+        if (!button || button.disabled || button.closest('[inert]')) return;
         switch (button.dataset.action) {
-            case 'bind': return drawer(slot('room-bind').dataset.open !== 'true');
-            case 'cancel': return drawer(false);
+            case 'create': return find('[data-form="create"]').requestSubmit();
+            case 'join-open': return setJoining(true);
+            case 'join-cancel': return setJoining(false);
+            case 'quality': return chooseQuality(button);
+            case 'bind': return setBinding(slot('room-bind').dataset.open !== 'true');
+            case 'cancel': return setBinding(false);
             case 'refresh': return service.refreshRoom();
             case 'pool': return service.refreshPool();
             case 'reopen': return perform(() => service.reopenRoom({ signal: ctx.signal }));
@@ -150,15 +206,29 @@ export function createFeature(ctx) {
 
     async function submit(event) {
         event.preventDefault();
+        if (busy || event.target.closest('[inert]')) return;
         const kind = event.target.dataset.form;
-        if (kind === 'create') return perform(() => service.createRoom({ username: find('#room-name').value }, { signal: ctx.signal }));
+        if (kind === 'create') {
+            if (slot('setup-action-bar').dataset.joining === 'true') return find('#room-join-code').focus();
+            const username = find('#room-name').value;
+            return perform(() => service.createRoom({ username, audioLevel: 'standard' }, { signal: ctx.signal }));
+        }
         if (kind === 'join') {
             const input = find('#room-join-code');
-            if (await perform(() => service.joinRoom(input.value, { signal: ctx.signal })) && !ctx.signal.aborted) input.value = '';
+            input.value = input.value.replace(/\D/g, '');
+            if (!/^\d{4}$/.test(input.value)) {
+                input.setCustomValidity('请输入 4 位数字房间号');
+                return input.reportValidity();
+            }
+            const joined = await perform(() => service.joinRoom(input.value, { signal: ctx.signal }));
+            if (!ctx.signal.aborted && !joined) input.focus();
         } else if (kind === 'bind') {
             const input = find('#room-bind-name');
             if (!input.value.trim()) return input.focus();
-            if (await perform(() => service.bindUser(input.value, { signal: ctx.signal })) && !ctx.signal.aborted) drawer(false);
+            const bound = await perform(() => service.bindUser(input.value, { signal: ctx.signal }));
+            if (ctx.signal.aborted || slot('room-bind').inert) return;
+            if (bound) setBinding(false);
+            else input.focus();
         }
     }
 
@@ -176,18 +246,19 @@ export function createFeature(ctx) {
                 <div class="room-setup__fields">
                   <md-outlined-text-field id="room-name" label="绑定用户名（可选）" maxlength="32"
                     placeholder="留空创建匿名房间" supporting-text="绑定用户名可跨会话保存队列。"></md-outlined-text-field>
-                  <md-outlined-select id="room-quality" class="quality-selector" data-slot="room-quality" label="优先音质">
-                    ${Object.entries(levels).map(([value, name]) =>
-                        `<md-select-option value="${value}"><span slot="headline">${name}</span></md-select-option>`).join('')}
-                  </md-outlined-select>
                 </div>
-                <md-filled-button type="submit" class="room-setup__create" data-slot="room-create">申请 4 位房间号</md-filled-button>
               </form>
-              <form class="room-setup__join" data-slot="room-join" data-form="join">
-                <md-outlined-text-field id="room-join-code" label="已有房间号" inputmode="numeric"
-                  placeholder="输入已有房间号" autocomplete="off" required></md-outlined-text-field>
-                <md-filled-tonal-button type="submit">加入房间</md-filled-tonal-button>
-              </form>
+              <div class="room-setup__action-bar" data-slot="setup-action-bar" data-joining="false">
+                <div class="room-setup__buttons" data-slot="setup-buttons">
+                  <md-filled-button type="button" class="room-setup__create" data-action="create">创建</md-filled-button>
+                  <md-filled-tonal-button type="button" class="room-setup__join" data-action="join-open">加入</md-filled-tonal-button>
+                </div>
+                <form class="room-join-expand" id="room-join-form" data-form="join" inert aria-hidden="true">
+                  <input id="room-join-code" class="room-join-expand__input" type="text" inputmode="numeric" maxlength="4" placeholder="4位房号" aria-label="4位房间号" autocomplete="off" required>
+                  <md-filled-button type="submit" class="room-join-expand__submit">加入</md-filled-button>
+                  <md-text-button type="button" class="room-join-expand__cancel" data-action="join-cancel">取消</md-text-button>
+                </form>
+              </div>
             </div>
             <div data-slot="room-message" role="status"></div>
             <div class="room-summary" data-slot="room-active" hidden inert>
@@ -202,7 +273,13 @@ export function createFeature(ctx) {
                 <span class="connection-status__detail room-summary__detail" data-slot="room-heartbeat" data-numeric></span>
               </div>
               <div class="room-summary__meta" data-slot="room-meta">
-                <span class="badge" data-slot="room-user"></span><span class="badge" data-slot="quality"></span>
+                <span class="badge" data-slot="room-user"></span>
+                <button type="button" class="room-quality-trigger" data-action="quality" data-slot="quality" data-level="standard" aria-haspopup="menu" aria-expanded="false">
+                  <md-ripple></md-ripple>
+                  <md-focus-ring></md-focus-ring>
+                  <span data-slot="quality-label">标准音质</span>
+                  <svg class="icon room-quality-trigger__arrow" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+                </button>
                 <span class="room-summary__detail" data-slot="slots"></span>
               </div>
               <div class="room-summary__actions" data-slot="room-actions">
@@ -212,15 +289,16 @@ export function createFeature(ctx) {
                 <md-filled-tonal-button type="button" data-action="reopen">重新开放认领</md-filled-tonal-button>
                 <md-outlined-button type="button" data-action="switch">换房</md-outlined-button>
                 <md-filled-tonal-button type="button" class="button--danger" data-action="close">关闭房间</md-filled-tonal-button>
-              </div>
-              <div class="room-bind" id="room-bind-content" data-slot="room-bind" data-open="false" hidden inert>
-                <form class="room-bind__inner" data-form="bind">
-                  <md-outlined-text-field id="room-bind-name" label="要绑定的用户名" maxlength="32" required></md-outlined-text-field>
-                  <div class="room-bind__actions">
-                    <md-filled-button type="submit">确认绑定</md-filled-button>
-                    <md-text-button type="button" data-action="cancel">取消</md-text-button>
-                  </div>
-                </form>
+                <div class="room-bind contextual-popover" id="room-bind-content" data-slot="room-bind" data-open="false" inert aria-hidden="true">
+                  <span class="contextual-popover__caret" aria-hidden="true"></span>
+                  <form class="room-bind__inner" id="room-bind-form" data-form="bind">
+                    <md-outlined-text-field id="room-bind-name" label="要绑定的用户名" maxlength="32" required></md-outlined-text-field>
+                    <div class="room-bind__actions">
+                      <md-filled-button type="submit">确认绑定</md-filled-button>
+                      <md-text-button type="button" data-action="cancel">取消</md-text-button>
+                    </div>
+                  </form>
+                </div>
               </div>
             </div>
             <p class="field__error" data-slot="sync-error" role="alert" hidden></p>
@@ -238,27 +316,53 @@ export function createFeature(ctx) {
         </section>`;
         ctx.listen(root, 'click', click);
         ctx.listen(root, 'submit', submit);
-        // MD 按钮会自行提交表单，只有单行文本框的回车需要转发。
-        for (const form of root.querySelectorAll('form')) {
-            const button = form.querySelector('md-filled-button[type="submit"], md-filled-tonal-button[type="submit"]');
-            ctx.listen(form, 'keydown', event => {
-                if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented ||
-                    !event.target.matches('md-outlined-text-field')) return;
-                event.preventDefault();
-                if (!event.repeat && !event.target.disabled && !button.disabled) form.requestSubmit();
-            });
-        }
-        ctx.listen(find('#room-quality'), 'change', e => service.setAudioLevel(e.target.value));
         ctx.listen(find('#room-name'), 'input', e => store.update('preferences', s => ({ ...s, username: e.target.value })));
-        ctx.listen(slot('room-bind'), 'keydown', e => {
-            if (e.key === 'Escape' && !e.isComposing) {
-                e.preventDefault();
-                drawer(false);
-            }
+        const code = find('#room-join-code');
+        ctx.listen(code, 'input', () => {
+            code.setCustomValidity('');
+            if (/\D/.test(code.value)) code.value = code.value.replace(/\D/g, '');
         });
+        // Strip separators before maxlength truncates a pasted room code.
+        ctx.listen(code, 'paste', event => {
+            const text = event.clipboardData?.getData('text');
+            if (!text || !/\D/.test(text)) return;
+            event.preventDefault();
+            const available = code.maxLength - code.value.length + code.selectionEnd - code.selectionStart;
+            code.setRangeText(text.replace(/\D/g, '').slice(0, available), code.selectionStart, code.selectionEnd, 'end');
+            code.setCustomValidity('');
+        });
+        ctx.listen(root, 'keydown', event => {
+            if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented ||
+                !event.target.matches('md-outlined-text-field, #room-join-code')) return;
+            event.preventDefault();
+            if (!event.repeat && !event.target.disabled) event.target.closest('form').requestSubmit();
+        });
+        const doc = root.ownerDocument;
+        ctx.listen(doc, 'click', event => {
+            const panel = slot('room-bind');
+            if (panel.inert || busy) return;
+            const path = event.composedPath();
+            if (!path.includes(panel) && !path.includes(find('[data-action="bind"]'))) setBinding(false);
+        }, { capture: true });
+        ctx.listen(doc, 'keydown', event => {
+            if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || busy ||
+                doc.querySelector('md-dialog[open], md-menu[open]')) return;
+            if (slot('room-bind').dataset.open === 'true') {
+                event.preventDefault();
+                setBinding(false);
+            } else if (slot('setup-action-bar').dataset.joining === 'true') {
+                event.preventDefault();
+                setJoining(false);
+            }
+        }, { capture: true });
         ctx.subscribe('room', s => s, render);
         ctx.subscribe('pool', s => s, renderPool);
-        ctx.subscribe('preferences', s => s.audioLevel, render);
+        ctx.subscribe('shell', s => s.mode === 'room' && (s.viewport === 'desktop' || s.libraryOpen), visible => {
+            if (visible) return;
+            qualityMenu?.abort();
+            setBinding(false, false);
+            setJoining(false, false);
+        });
         ctx.interval(tick, 1000);
     }
     return { mount, render };

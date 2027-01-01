@@ -28,6 +28,13 @@ export function createRoomsApi(http) {
                 method: 'POST', body: { username: required(username, 'username') }
             }));
         },
+        async setAudioLevel(roomId, audioLevel, options) {
+            if (!AUDIO_LEVELS.includes(audioLevel)) throw new TypeError('Invalid audio level');
+            const data = roomResponse(await send(http, roomPath(roomId) + '/audio_level', options, {
+                method: 'POST', body: { audio_level: audioLevel }
+            }));
+            return expect(data, data.room.audio_level === audioLevel, 'room.audio_level');
+        },
         async pool(options) {
             const data = await send(http, '/api/vrc/pool/status', options);
             return expect(data, data.ok === true && Number.isInteger(data.comm_slots_total), 'pool');

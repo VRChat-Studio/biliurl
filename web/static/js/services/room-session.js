@@ -145,11 +145,28 @@ export function createRoomSession({ api, store, bus, poller, storage, overlays }
         return initializing;
     }
 
-    function setAudioLevel(level) {
-        if (!AUDIO_LEVELS.includes(level)) throw new TypeError('无效的音质设置');
-        storage.set(LEVEL, level);
-        store.update('preferences', s => ({ ...s, audioLevel: level }));
-        return level;
+    async function setAudioLevel(audioLevel, options = {}) {
+        const room = getSnapshot();
+        const request = scoped(options.signal);
+        if (!room || request.aborted) return null;
+        if (!AUDIO_LEVELS.includes(audioLevel)) {
+            toast('无效的音质设置');
+            return null;
+        }
+        if (audioLevel === room.audio_level) return room;
+
+        // The stage supplies the localized success toast after the snapshot is accepted.
+        const updated = await mutate(null, async signal => {
+            const data = await api.rooms.setAudioLevel(room.room_code, audioLevel, { signal });
+            if (data.room.room_id !== room.room_id || data.room.session_id !== room.session_id) {
+                throw new Error('房间已变更，请重新同步');
+            }
+            return data;
+        }, null, false, request);
+        if (!updated || request.aborted || getSnapshot() !== updated) return null;
+        storage.set(LEVEL, updated.audio_level);
+        store.update('preferences', s => ({ ...s, audioLevel: updated.audio_level }));
+        return updated;
     }
 
     function mutate(status, task, message, auto = false, request = signal) {
@@ -171,7 +188,7 @@ export function createRoomSession({ api, store, bus, poller, storage, overlays }
             if (data.room) accept(data.room);
             else forget(false);
             refreshPool();
-            if (!auto) toast(message(data.room ?? before), 'success');
+            if (!auto && message) toast(message(data.room ?? before), 'success');
             return data.room ?? true;
         }).catch(error => {
             if (signal.aborted || token !== generation) return null;
@@ -191,11 +208,11 @@ export function createRoomSession({ api, store, bus, poller, storage, overlays }
     function create(opts = {}, auto = false, request = signal) {
         if (request.aborted) return Promise.resolve(null);
         const username = (opts.username ?? preferences().username).trim();
-        const audio_level = opts.audioLevel ?? opts.audio_level ?? preferences().audioLevel;
+        const audio_level = opts.audioLevel ?? opts.audio_level;
         const force_new = opts.forceNew ?? opts.force_new ?? false;
         if (!username) storage.remove(USER);
         else storage.set(USER, username);
-        store.update('preferences', s => ({ ...s, username, audioLevel: audio_level }));
+        store.update('preferences', s => ({ ...s, username }));
         return mutate('creating', signal => api.rooms.create({ username, audio_level, force_new }, { signal }),
             room => '房间 ' + room.room_code + ' 已就绪', auto, request);
     }

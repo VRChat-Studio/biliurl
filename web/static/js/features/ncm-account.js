@@ -14,7 +14,7 @@ export function createFeature(ctx) {
     const cooldownKey = 'ncm_sms_deadline';
     let deadline = Number(sessionStorage.get(cooldownKey)) || 0;
     let serial = 0;
-    let qr, cancelTick, sending = false, busy = false;
+    let qr, drawer, cancelTick, sending = false, busy = false;
 
     function render() {
         const { status, user, error } = account();
@@ -151,15 +151,29 @@ export function createFeature(ctx) {
             api.passwordLogin(number, value, { signal }), '网易云账号登录成功', form);
     }
 
-    function select(method) {
-        if (busy) return;
-        if (method !== 'qr') qr.close();
-        for (const chip of methods()) chip.selected = chip.dataset.method === method;
+    function showMethod(method = '') {
+        const open = !!method;
+        drawer.dataset.open = String(open);
+        drawer.dataset.method = method;
+        drawer.inert = !open;
+        drawer.setAttribute('aria-hidden', String(!open));
+        for (const chip of methods()) {
+            chip.selected = chip.dataset.method === method;
+            chip.setAttribute('aria-expanded', String(chip.selected));
+        }
         for (const form of root.querySelectorAll('form')) {
-            form.hidden = form.inert = form.dataset.slot !== method + '-login';
+            // Keep the last form laid out while the drawer animates closed.
+            if (open) form.hidden = form.dataset.slot !== method + '-login';
+            form.inert = !open || form.hidden;
         }
         if (method === 'sms') countdown();
+    }
+
+    function select(method) {
+        if (busy) return;
         if (method === 'qr') return qr.toggle();
+        qr.close();
+        showMethod(drawer.dataset.method === method ? '' : method);
     }
 
     function mount() {
@@ -182,29 +196,36 @@ export function createFeature(ctx) {
                 </div>
             </div>
             <md-outlined-button type="button" data-retry hidden>重试</md-outlined-button>
-            <md-chip-set class="login-methods" data-slot="login-methods" aria-label="网易云登录方式">
-                <md-filter-chip label="扫码" data-method="qr" data-qr-trigger aria-controls="ncm-qr"></md-filter-chip>
-                <md-filter-chip label="短信" data-method="sms" aria-controls="ncm-sms"></md-filter-chip>
-                <md-filter-chip label="密码" data-method="password" aria-controls="ncm-password"></md-filter-chip>
-                <md-filter-chip label="Cookie" data-method="cookie" aria-controls="ncm-cookie"></md-filter-chip>
-            </md-chip-set>
-            <div class="qr-login" id="ncm-qr" data-slot="qr-login" data-open="false" inert></div>
-            <form class="login-form login-form--sms" id="ncm-sms" data-slot="sms-login" method="post" hidden inert>
-                <md-outlined-text-field label="手机号" type="tel" maxlength="11" inputmode="numeric" autocomplete="tel"></md-outlined-text-field>
-                <md-outlined-text-field label="短信验证码" data-value maxlength="6" inputmode="numeric" autocomplete="one-time-code"></md-outlined-text-field>
-                <md-filled-tonal-button type="button" data-send>发送验证码</md-filled-tonal-button>
-                <md-filled-button type="submit">短信登录</md-filled-button>
-            </form>
-            <form class="login-form login-form--password" id="ncm-password" data-slot="password-login" method="post" hidden inert>
-                <md-outlined-text-field label="手机号" type="tel" maxlength="11" inputmode="numeric" autocomplete="username"></md-outlined-text-field>
-                <md-outlined-text-field label="网易云密码" type="password" data-value autocomplete="current-password"></md-outlined-text-field>
-                <md-filled-button type="submit">密码登录</md-filled-button>
-            </form>
-            <form class="login-form login-form--cookie" id="ncm-cookie" data-slot="cookie-login" method="post" hidden inert>
-                <md-outlined-text-field label="完整的网易云 Cookie" type="textarea" rows="4" data-value autocomplete="off"
-                    spellcheck="false" supporting-text="从浏览器开发者工具复制 Cookie，导入后立即刷新服务端缓存。"></md-outlined-text-field>
-                <md-filled-button type="submit">导入 Cookie</md-filled-button>
-            </form>`;
+            <div class="contextual-group">
+                <md-chip-set class="login-methods" data-slot="login-methods" aria-label="网易云登录方式">
+                    <md-filter-chip label="扫码" data-method="qr" data-qr-trigger aria-controls="ncm-qr"></md-filter-chip>
+                    <md-filter-chip label="短信" data-method="sms" aria-controls="ncm-sms"></md-filter-chip>
+                    <md-filter-chip label="密码" data-method="password" aria-controls="ncm-password"></md-filter-chip>
+                    <md-filter-chip label="Cookie" data-method="cookie" aria-controls="ncm-cookie"></md-filter-chip>
+                </md-chip-set>
+                <div class="contextual-drawer" data-open="false" aria-hidden="true" inert>
+                    <div class="contextual-drawer__inner">
+                        <div class="qr-login" id="ncm-qr" data-slot="qr-login" data-open="false" inert></div>
+                        <form class="login-form login-form--sms" id="ncm-sms" data-slot="sms-login" method="post" hidden inert>
+                            <md-outlined-text-field label="手机号" type="tel" maxlength="11" inputmode="numeric" autocomplete="tel"></md-outlined-text-field>
+                            <md-outlined-text-field label="短信验证码" data-value maxlength="6" inputmode="numeric" autocomplete="one-time-code"></md-outlined-text-field>
+                            <md-filled-tonal-button type="button" data-send>发送验证码</md-filled-tonal-button>
+                            <md-filled-button type="submit">短信登录</md-filled-button>
+                        </form>
+                        <form class="login-form login-form--password" id="ncm-password" data-slot="password-login" method="post" hidden inert>
+                            <md-outlined-text-field label="手机号" type="tel" maxlength="11" inputmode="numeric" autocomplete="username"></md-outlined-text-field>
+                            <md-outlined-text-field label="网易云密码" type="password" data-value autocomplete="current-password"></md-outlined-text-field>
+                            <md-filled-button type="submit">密码登录</md-filled-button>
+                        </form>
+                        <form class="login-form login-form--cookie" id="ncm-cookie" data-slot="cookie-login" method="post" hidden inert>
+                            <md-outlined-text-field label="完整的网易云 Cookie" type="textarea" rows="4" data-value autocomplete="off"
+                                spellcheck="false" supporting-text="从浏览器开发者工具复制 Cookie，导入后立即刷新服务端缓存。"></md-outlined-text-field>
+                            <md-filled-button type="submit">导入 Cookie</md-filled-button>
+                        </form>
+                    </div>
+                </div>
+            </div>`;
+        drawer = find('.contextual-drawer');
         qr = createQrDisclosure(ctx, {
             label: '网易云音乐', lifetime: 120000,
             async generate(signal) {
@@ -217,12 +238,15 @@ export function createFeature(ctx) {
         });
         ctx.subscribe('ncmAccount', s => s, ctx.requestRender);
         ctx.listen(find('.account-row__avatar'), 'error', event => { event.currentTarget.hidden = true; });
-        // 面板内的“取消扫码”也会关闭二维码，同步更新扫码选项。
+        // A late QR close notification must not collapse a newly selected form.
         const panel = find('#ncm-qr');
-        const qrChip = find('[data-method="qr"]');
-        const observer = new MutationObserver(() => { qrChip.selected = panel.dataset.open === 'true'; });
+        const observer = new MutationObserver(() => {
+            if (panel.dataset.open === 'true') showMethod('qr');
+            else if (drawer.dataset.method === 'qr') showMethod();
+        });
         observer.observe(panel, { attributeFilter: ['data-open'] });
         ctx.onDispose(() => observer.disconnect());
+        showMethod();
         for (const chip of methods()) ctx.listen(chip, 'click', () => select(chip.dataset.method));
         for (const form of root.querySelectorAll('form')) {
             const button = form.querySelector('md-filled-button[type="submit"]');
@@ -248,10 +272,10 @@ export function createFeature(ctx) {
         ctx.subscribe('shell', s => s.mode, mode => {
             if (mode === 'login') return info();
             qr.close();
-            for (const chip of methods()) chip.selected = false;
+            showMethod();
             for (const form of root.querySelectorAll('form')) {
                 form.reset();
-                form.hidden = form.inert = true;
+                form.hidden = true;
             }
         }, { immediate: true });
         countdown();
