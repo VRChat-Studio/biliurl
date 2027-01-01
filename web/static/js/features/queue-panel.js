@@ -1,8 +1,9 @@
 import { patchKeyedList } from '../core/dom.js';
-import { flip, reducedMotion, cancelMotion } from '../core/motion.js';
+import { flip, reducedMotion, cancelMotion, replayMotion } from '../core/motion.js';
 
 const modes = [['arrow-right', '顺序播放'], ['repeat', '列表循环'], ['repeat-1', '单曲循环'], ['shuffle', '随机播放']];
 const icon = id => `<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-${id}"></use></svg>`;
+const eqBars = '<span class="playing-eq" aria-hidden="true"><span></span><span></span><span></span></span>';
 const source = t => t.source || (t.bvid ? 'bili' : 'ncm');
 const identity = t => source(t) === 'bili' ? `b:${t.bvid}:${t.bili_cid}:${t.bili_page}`
     : source(t) === 'ncm_mv' ? `m:${t.mv_id}:${t.song_id}` : 'n:' + t.song_id;
@@ -18,7 +19,7 @@ function badges(t, state) {
     const label = src === 'bili' ? 'B站' : src === 'ncm_mv' ? '网易云 MV' : '网易云';
     return `<span class="badge" data-kind="source" data-source="${src === 'bili' || src === 'ncm_mv' ? src : 'ncm'}">${label}</span>`
         + (src === 'bili' && t.bili_page > 1 ? `<span class="badge" data-kind="page">P${Number(t.bili_page)}</span>` : '')
-        + (state === 'playing' ? '<span class="badge" data-kind="playing">播放中</span>'
+        + (state === 'playing' ? `<span class="badge" data-kind="playing">${eqBars}播放中</span>`
             : state === 'prefetch' ? '<span class="badge" data-kind="prefetch">预加载</span>' : '');
 }
 
@@ -80,6 +81,7 @@ export function createFeature(ctx) {
         const url = t && cover(t, true);
         const key = t ? identity(t) + url : state;
         if (coverKey !== key) {
+            const hadCover = coverKey !== undefined;
             coverKey = key;
             art.dataset.state = url ? 'loading' : 'empty';
             art.innerHTML = icon(video ? 'video' : 'music');
@@ -91,11 +93,15 @@ export function createFeature(ctx) {
                 art.append(image);
                 image.src = url;
             }
+            if (hadCover && !reduce()) replayMotion(find('.now-playing__body'), 'swapping');
         }
         const mode = find('.playback-controls__mode');
+        const nextMode = String(room?.play_mode ?? 1);
+        const modeChanged = mode.dataset.mode && mode.dataset.mode !== nextMode;
         const [id, text] = modes[room?.play_mode ?? 1];
-        mode.dataset.mode = String(room?.play_mode ?? 1);
+        mode.dataset.mode = nextMode;
         mode.innerHTML = icon(id) + text;
+        if (modeChanged && !reduce()) replayMotion(mode, 'mode-pop');
         for (const button of find('.playback-controls').children) {
             button.disabled = !room || (button !== mode && !room.queue.length);
         }
@@ -148,7 +154,7 @@ export function createFeature(ctx) {
                 if (fresh || changed) body.children[2].innerHTML = badges(item, track);
             };
             const diff = () => patchKeyedList(list, rows, { key: r => r.key, create, update });
-            if (animate && !reduce()) return flip(list, diff, { duration: 300, signal });
+            if (animate && !reduce()) return flip(list, diff, { duration: 380, signal });
             diff();
         };
         finish?.();
@@ -160,7 +166,7 @@ export function createFeature(ctx) {
                 leaving = true;
             }
         }
-        if (leaving) finish = ctx.timeout(apply, 150);
+        if (leaving) finish = ctx.timeout(apply, 200);
         else return apply();
     }
 

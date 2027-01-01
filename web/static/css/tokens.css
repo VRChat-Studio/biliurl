@@ -76,16 +76,20 @@
 
     --ease-standard: cubic-bezier(.2, 0, 0, 1);
     --ease-emphasized: cubic-bezier(.2, 0, 0, 1);
+    --ease-emphasized-decel: cubic-bezier(.05, .7, .1, 1);
+    --ease-emphasized-accel: cubic-bezier(.3, 0, .8, .15);
     --ease-enter: cubic-bezier(.05, .7, .1, 1);
     --ease-exit: cubic-bezier(.3, 0, .8, .15);
     --ease-expressive: cubic-bezier(.2, .9, .25, 1.08);
+    --ease-spring-spatial: cubic-bezier(.34, 1.38, .64, 1);
+    --ease-spring-fast: cubic-bezier(.24, 1.24, .45, 1);
     --duration-instant: 0ms;
     --duration-xs: 100ms;
-    --duration-sm: 150ms;
-    --duration-md: 220ms;
-    --duration-lg: 300ms;
-    --duration-xl: 400ms;
-    --duration-2xl: 500ms;
+    --duration-sm: 180ms;
+    --duration-md: 260ms;
+    --duration-lg: 360ms;
+    --duration-xl: 440ms;
+    --duration-2xl: 540ms;
     --state-transition: color var(--duration-sm) var(--ease-standard),
         background-color var(--duration-sm) var(--ease-standard),
         border-color var(--duration-sm) var(--ease-standard),

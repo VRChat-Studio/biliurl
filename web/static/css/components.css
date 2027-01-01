@@ -46,7 +46,9 @@
     text-align: center;
     border-radius: var(--radius-full);
     cursor: pointer;
-    transition: var(--state-transition), transform var(--duration-xs) var(--ease-standard);
+    transition: var(--state-transition),
+        transform var(--duration-sm) var(--ease-spring-fast),
+        border-radius var(--duration-sm) var(--ease-spring-fast);
 }
 
 :is(.button, .btn) { min-block-size: var(--size-control); }
@@ -87,17 +89,22 @@
     padding: 0;
 }
 .theme-toggle svg { inline-size: var(--size-icon-md); block-size: var(--size-icon-md); }
-.icon-button[aria-expanded="true"] { --button-bg: var(--tone); --button-fg: var(--on-tone); }
+.icon-button[aria-expanded="true"] { --button-bg: var(--tone); --button-fg: var(--on-tone); border-radius: var(--radius-md); }
 
 @media (hover: hover) {
     :is(button, .button, .icon-button, [role="button"], [role="menuitem"]):where(:not(:disabled, [aria-disabled="true"])):hover {
-        background-color: color-mix(in srgb, var(--button-fg, currentColor) 8%, var(--button-bg, transparent));
+        background-color: color-mix(in srgb, var(--button-fg, currentColor) 9%, var(--button-bg, transparent));
+    }
+    :is(.button--filled, .button--tonal, .button--danger):where(:not(:disabled, [aria-disabled="true"])):hover {
+        transform: translateY(-1px);
     }
 }
 
+/* MD3E Expressive Shape Morph: pill buttons morph into rounded squircles on press */
 :is(button, .button, .icon-button, [role="button"], [role="menuitem"]):where(:not(:disabled, [aria-disabled="true"])):active {
-    background-color: color-mix(in srgb, var(--button-fg, currentColor) 12%, var(--button-bg, transparent));
-    transform: scale(.98);
+    background-color: color-mix(in srgb, var(--button-fg, currentColor) 14%, var(--button-bg, transparent));
+    border-radius: var(--radius-md);
+    transform: scale(.94);
 }
 :is(button, .button, .icon-button, [role="menuitem"]):is(:disabled, [aria-disabled="true"]) {
     cursor: not-allowed;
@@ -171,7 +178,7 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
     border-radius: var(--radius-full);
     background-color: var(--tone);
     transform: translateX(calc(100% * var(--active-index, 0)));
-    transition: transform var(--duration-lg) var(--ease-emphasized);
+    transition: transform var(--duration-lg) var(--ease-spring-spatial);
 }
 
 :is(.segmented-control__item, .source-switch__item, .source-pill, .login-method-btn) {
@@ -355,8 +362,64 @@ details[open] > summary .icon,
 @keyframes ui-spin { to { transform: rotate(1turn); } }
 @keyframes ui-pulse { 50% { opacity: .48; } }
 @keyframes ui-enter {
-    from { opacity: 0; translate: 0 8px; }
-    to { opacity: 1; translate: none; }
+    from { opacity: 0; transform: translateY(14px) scale(.97); }
+    to { opacity: 1; transform: none; }
+}
+@keyframes ui-page-enter {
+    from { opacity: 0; transform: translateY(16px) scale(.988); }
+    to { opacity: 1; transform: none; }
+}
+@keyframes ui-pop-in {
+    from { opacity: 0; transform: translateY(-8px) scale(.9); }
+    to { opacity: 1; transform: none; }
+}
+@keyframes ui-dialog-in {
+    from { opacity: 0; transform: translateY(20px) scale(.9); }
+    to { opacity: 1; transform: none; }
+}
+@keyframes ui-backdrop-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+@keyframes ui-toast-in {
+    from { opacity: 0; transform: translateY(22px) scale(.93); }
+    to { opacity: 1; transform: none; }
+}
+@keyframes ui-row-stagger {
+    from { opacity: 0; transform: translateY(14px) scale(.985); }
+    to { opacity: 1; transform: none; }
+}
+@keyframes ui-icon-pop {
+    from { opacity: .35; transform: rotate(-65deg) scale(.72); }
+    to { opacity: 1; transform: none; }
+}
+@keyframes ui-mode-pop {
+    0% { transform: scale(.92); }
+    60% { transform: scale(1.04); }
+    100% { transform: none; }
+}
+
+.module-error-card {
+    animation: ui-dialog-in var(--duration-lg) var(--ease-spring-spatial);
+}
+[data-motion="page-enter"] {
+    animation: ui-page-enter var(--duration-lg) var(--ease-emphasized-decel);
+}
+[data-motion="page-enter"] .panel {
+    animation: ui-row-stagger var(--duration-lg) var(--ease-emphasized-decel) both;
+}
+[data-motion="page-enter"] .station-grid__discover > :nth-child(2) .panel,
+[data-motion="page-enter"] .admin-content > :nth-child(1) { animation-delay: 55ms; }
+[data-motion="page-enter"] .station-grid__playback .panel,
+[data-motion="page-enter"] .admin-content > :nth-child(2) { animation-delay: 95ms; }
+[data-motion="stagger"] {
+    animation: ui-row-stagger var(--duration-md) var(--ease-emphasized-decel) calc(min(var(--stagger-i, 0), 8) * 38ms) both;
+}
+[data-motion="icon-pop"] {
+    animation: ui-icon-pop var(--duration-lg) var(--ease-spring-spatial);
+}
+[data-motion="mode-pop"] {
+    animation: ui-mode-pop var(--duration-md) var(--ease-spring-spatial);
 }
 
 .loader, .spinner, .status-spinner, .module-error-card[data-state="retrying"] .icon,
@@ -455,6 +518,10 @@ details[open] > summary .icon,
     display: grid;
     opacity: 1;
     transform: none;
+    animation: ui-dialog-in var(--duration-lg) var(--ease-spring-spatial);
+}
+.dialog:is([open], [data-open="true"], .is-open)::backdrop {
+    animation: ui-backdrop-in var(--duration-md) var(--ease-standard);
 }
 .dialog > :not(.dialog__accept, .dialog__cancel) { grid-column: 1 / -1; }
 .dialog__title { font: var(--type-title-lg); }
@@ -493,6 +560,7 @@ details[open] > summary .icon,
     border-radius: var(--radius-xl);
     transform-origin: top right;
     color: var(--ink);
+    animation: ui-pop-in var(--duration-md) var(--ease-spring-spatial);
 }
 .overflow-menu__item, .popover-menu__item {
     display: flex;
@@ -560,7 +628,7 @@ details[open] > summary .icon,
 
 .status-toast { display: none; }
 .status-toast.show { display: block; animation: ui-enter var(--duration-md) var(--ease-enter); }
-.toast { display: flex; flex-direction: column; }
+.toast { display: flex; flex-direction: column; animation: ui-toast-in var(--duration-lg) var(--ease-spring-spatial); }
 .toast__header, .toast__progress { flex-shrink: 0; }
 .toast__body { overflow-y: auto; }
 .toast-stack {

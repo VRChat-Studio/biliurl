@@ -1,3 +1,5 @@
+import { attachSlidingPill, replayMotion } from './core/motion.js';
+
 const themes = { auto: ['跟随系统', 'monitor'], light: ['浅色', 'sun'], dark: ['深色', 'moon'] };
 
 export function readAppearance(storage) {
@@ -34,15 +36,22 @@ export function bindAppearance(root, storage, signal, update) {
         }
         update?.(prefs);
     }
-    function bind(button, key, next) {
+    function bind(button, key, next, onToggle) {
         button?.addEventListener('click', () => {
             storage.set(key, next(readAppearance(storage)[key]));
             sync();
+            onToggle?.();
         }, { signal });
     }
-    bind(theme, 'theme', current => ({ auto: 'light', light: 'dark', dark: 'auto' })[current]);
-    bind(material, 'material', current => current === 'frosted' ? 'solid' : 'frosted');
-    bind(motion, 'reducedMotion', current => !current);
+    bind(theme, 'theme', current => ({ auto: 'light', light: 'dark', dark: 'auto' })[current], () => {
+        replayMotion(theme?.querySelector('svg'), 'icon-pop');
+    });
+    bind(material, 'material', current => current === 'frosted' ? 'solid' : 'frosted', () => {
+        replayMotion(material, 'mode-pop');
+    });
+    bind(motion, 'reducedMotion', current => !current, () => {
+        replayMotion(motion?.querySelector('svg'), 'icon-pop');
+    });
     doc.defaultView.addEventListener('storage', sync, { signal });
     sync();
 }
@@ -119,9 +128,14 @@ export function createShell({ root, store, storage, api, overlays, roomSession, 
         }
     }
 
+    let activeMode = null;
     function renderMode(mode) {
+        const changed = activeMode !== mode;
+        activeMode = mode;
         for (const [name, page] of [['room', slot('room-page')], ['login', slot('admin-page')]]) {
-            page.hidden = page.inert = mode !== name;
+            const visible = mode === name;
+            page.hidden = page.inert = !visible;
+            if (visible && changed) replayMotion(page, 'page-enter');
         }
         for (const button of modes) button.setAttribute('aria-current', button.dataset.mode === mode ? 'page' : 'false');
         renderRoom();
@@ -140,6 +154,12 @@ export function createShell({ root, store, storage, api, overlays, roomSession, 
                 use.setAttribute('href', status === 'unlocked' ? '#i-lock-keyhole-open' : '#i-lock-keyhole');
             }
         }, subscription);
+        for (const nav of [slot('main-nav'), slot('bottom-nav'), slot('section-nav')]) {
+            attachSlidingPill(nav, 'button', btn => {
+                const cur = btn.getAttribute('aria-current');
+                return !!cur && cur !== 'false';
+            }, { signal });
+        }
         for (const button of modes) listen(button, 'click', () => setMode(button.dataset.mode));
         for (const button of sections) listen(button, 'click', () => jumpToSection(button.dataset.section));
         for (const nav of [slot('main-nav'), slot('bottom-nav'), slot('section-nav')]) {

@@ -9,10 +9,10 @@ export function cancelMotion(node) {
     running.delete(node);
 }
 
-async function animate(node, frames, { duration = 220, signal } = {}) {
+async function animate(node, frames, { duration = 260, easing = 'cubic-bezier(.22,1.18,.36,1)', signal } = {}) {
     cancelMotion(node);
     if (signal?.aborted || reducedMotion() || !node.animate) return;
-    const animation = node.animate(frames, { duration, easing: 'cubic-bezier(.2,0,0,1)' });
+    const animation = node.animate(frames, { duration, easing });
     running.set(node, animation);
     const stop = () => animation.cancel();
     signal?.addEventListener('abort', stop, { once: true });
@@ -24,6 +24,14 @@ async function animate(node, frames, { duration = 220, signal } = {}) {
         signal?.removeEventListener('abort', stop);
         if (running.get(node) === animation) running.delete(node);
     }
+}
+
+export function replayMotion(node, name) {
+    if (!node || reducedMotion()) return;
+    delete node.dataset.motion;
+    // Force style invalidation so repeated clicks replay the keyframe cleanly.
+    void node.offsetWidth;
+    node.dataset.motion = name;
 }
 
 export function flip(root, patch, options = {}) {
@@ -42,9 +50,9 @@ export function flip(root, patch, options = {}) {
         const dy = start.top - end.top;
         if (!dx && !dy) return;
         return animate(node, [
-            { transform: 'translate(' + dx + 'px,' + dy + 'px)' },
-            { transform: 'none' }
-        ], options);
+            { transform: 'translate3d(' + dx + 'px,' + dy + 'px,0)' },
+            { transform: 'translate3d(0,0,0)' }
+        ], { duration: 380, easing: 'cubic-bezier(.22,1.18,.36,1)', ...options });
     }));
 }
 
@@ -56,5 +64,54 @@ export function transitionHeight(node, patch, options) {
     return animate(node, [
         { height: start + 'px', overflow: 'hidden' },
         { height: end + 'px', overflow: 'hidden' }
-    ], options);
+    ], { duration: 320, easing: 'cubic-bezier(.05,.7,.1,1)', ...options });
 }
+
+export function attachSlidingPill(container, itemSelector, isActive, { signal } = {}) {
+    if (!container) return () => {};
+    const doc = container.ownerDocument;
+    const view = doc.defaultView;
+    const pill = doc.createElement('span');
+    pill.className = 'nav-indicator';
+    pill.setAttribute('aria-hidden', 'true');
+    container.prepend(pill);
+    let initialized = false;
+
+    const sync = (instant = false) => {
+        if (signal?.aborted) return;
+        const items = [...container.querySelectorAll(itemSelector)];
+        const active = items.find(isActive);
+        if (!active || active.offsetWidth === 0 || container.offsetWidth === 0) {
+            pill.style.opacity = '0';
+            return;
+        }
+        const skip = instant || !initialized || reducedMotion();
+        if (skip) pill.dataset.instant = 'true';
+        pill.style.opacity = '1';
+        pill.style.width = active.offsetWidth + 'px';
+        pill.style.height = active.offsetHeight + 'px';
+        pill.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+        if (skip) {
+            void pill.offsetWidth;
+            delete pill.dataset.instant;
+        }
+        initialized = true;
+    };
+
+    const schedule = (instant = false) => view.requestAnimationFrame(() => sync(instant));
+    const mo = new MutationObserver(() => sync(false));
+    mo.observe(container, { subtree: true, attributes: true, attributeFilter: ['aria-current', 'aria-selected', 'aria-pressed', 'class'] });
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => sync(true)) : null;
+    ro?.observe(container);
+    view.addEventListener('resize', () => sync(true), { signal, passive: true });
+    schedule(true);
+
+    const dispose = () => {
+        mo.disconnect();
+        ro?.disconnect();
+        pill.remove();
+    };
+    signal?.addEventListener('abort', dispose, { once: true });
+    return dispose;
+}
+

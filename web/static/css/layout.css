@@ -83,6 +83,30 @@
     border-radius: var(--radius-full);
 }
 
+.main-nav, .section-nav, .bottom-nav {
+    position: relative;
+    isolation: isolate;
+}
+.bottom-nav { position: fixed; }
+
+.nav-indicator {
+    position: absolute;
+    z-index: -1;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    border-radius: var(--radius-full);
+    background-color: var(--tone);
+    pointer-events: none;
+    will-change: transform, width;
+    transition: transform var(--duration-lg) var(--ease-spring-spatial),
+        width var(--duration-lg) var(--ease-spring-spatial),
+        height var(--duration-md) var(--ease-standard),
+        opacity var(--duration-sm) var(--ease-standard);
+}
+.nav-indicator[data-instant="true"] {
+    transition: none;
+}
+
 :where(.main-nav, .section-nav, .bottom-nav) > :where(button, a),
 .main-nav__item, .section-nav__item, .bottom-nav__item, .tab-btn {
     flex: 1 1 auto;
@@ -92,13 +116,18 @@
     color: var(--muted);
     font: var(--type-label-lg);
     text-decoration: none;
-    transition: var(--state-transition);
+    transition: var(--state-transition), transform var(--duration-sm) var(--ease-spring-fast),
+        border-radius var(--duration-sm) var(--ease-spring-fast);
 }
 
 :is(.main-nav, .section-nav, .bottom-nav, .tabs)
     :is([aria-current]:not([aria-current="false"]), [aria-selected="true"], .active) {
     color: var(--on-tone);
     background-color: var(--tone);
+}
+:is(.main-nav, .section-nav, .bottom-nav):has(> .nav-indicator)
+    :is([aria-current]:not([aria-current="false"]), [aria-selected="true"], .active) {
+    background-color: transparent;
 }
 
 .mini-player {

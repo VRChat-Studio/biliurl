@@ -26,7 +26,7 @@ function row(item, i) {
         mv: '<span class="badge" data-kind="mv">MV</span>'
     })[b] ?? '').join('');
     return `<li class="media-row ${page ? 'episode-row' : ''}" data-index="${i}" data-default="${!!item.isDefault}"
-        data-media="${video || page ? 'video' : 'audio'}">
+        data-media="${video || page ? 'video' : 'audio'}" data-motion="stagger" style="--stagger-i:${i}">
       ${page ? `<span class="badge" data-kind="page">P${Number(item.page)}</span>` :
         `<span class="media-row__index">${i + 1}</span><div class="media-row__cover">${image(item.cover, '') || icon(video ? 'video' : 'music')}</div>`}
       <div class="media-row__body">
