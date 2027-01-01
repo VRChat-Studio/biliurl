@@ -473,7 +473,50 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
 
 .pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--space-3); }
 .page-info, .pagination__info { font: var(--type-label-lg); font-variant-numeric: tabular-nums; }
-/* The collapsible grid has one inner element to keep padding out of the zero row. */
+.contextual-popover {
+    position: absolute;
+    z-index: 30;
+    inset-block-start: calc(100% + 10px);
+    inset-inline: 0;
+    padding: 14px;
+    background: var(--md-sys-color-surface-container-highest);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--elev-3, var(--shadow-menu));
+    transform-origin: 25% top;
+    transform: translateY(-8px) scale(0.96);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 180ms var(--ease-emphasized-accel),
+        transform 180ms var(--ease-emphasized-accel), visibility 0s linear 180ms;
+}
+.contextual-popover[data-open="true"] {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity 320ms var(--ease-emphasized-decel),
+        transform 320ms var(--ease-emphasized-decel), visibility 0s;
+}
+.contextual-popover__caret {
+    position: absolute;
+    left: calc(25% - 6px);
+    top: -6px;
+    width: 12px;
+    height: 12px;
+    transform: rotate(45deg);
+    background: inherit;
+    border-top: inherit;
+    border-left: inherit;
+    pointer-events: none;
+}
+
+.contextual-group {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+}
 .disclosure__trigger, .admin-pwd-summary {
     display: flex;
     inline-size: 100%;
@@ -488,25 +531,39 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
 details[open] > summary .icon,
 .disclosure__trigger[aria-expanded="true"] > .icon:last-child { transform: rotate(180deg); }
 
-:is(.disclosure__content, .room-bind, .qr-login) {
+.contextual-drawer {
+    --drawer-motion: 180ms var(--ease-emphasized-accel);
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 0fr;
     opacity: 0;
     visibility: hidden;
-    transition: grid-template-rows var(--duration-lg) var(--ease-emphasized),
-        opacity var(--duration-md) var(--ease-standard), visibility 0s linear var(--duration-lg);
+    transition: grid-template-rows var(--drawer-motion), opacity var(--drawer-motion), visibility 0s linear 180ms;
 }
-:is(.disclosure__content, .room-bind, .qr-login) > * {
-    min-block-size: 0;
-    min-inline-size: 0;
-    overflow: clip;
-    overflow-clip-margin: 5px;
-}
-:is(.disclosure__content, .room-bind, .qr-login)[data-open="true"] {
+.contextual-drawer[data-open="true"] {
+    --drawer-motion: 320ms var(--ease-emphasized-decel);
     grid-template-rows: 1fr;
     opacity: 1;
     visibility: visible;
     transition-delay: 0s;
+}
+/* Collapse the surface insets too, so a closed drawer takes up no space. */
+.contextual-drawer__inner {
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow: hidden;
+    padding-inline: var(--drawer-inset, 16px);
+    background: var(--md-sys-color-surface-container-high);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-block-width: 0;
+    border-radius: var(--radius-lg);
+    transition: margin-block-start var(--drawer-motion), padding-block var(--drawer-motion),
+        border-block-width var(--drawer-motion);
+}
+.contextual-drawer[data-open="true"] > .contextual-drawer__inner {
+    margin-block-start: 10px;
+    padding-block: var(--drawer-inset, 16px);
+    border-block-width: 1px;
 }
 
 @supports selector(details::details-content) {
@@ -644,9 +701,50 @@ details[open] > summary .icon,
 /* Material surfaces manage their own positioning, backdrops and open/close motion. */
 .dialog__title { font: var(--type-title-lg); }
 .dialog__desc { font: var(--type-body-md); color: var(--muted); }
-md-menu-item:is([data-tone="danger"], [data-tone="error"], [data-action="remove"]) {
-    --md-menu-item-label-text-color: var(--md-sys-color-error);
-    color: var(--md-sys-color-error);
+.context-menu-anchor {
+    position: fixed;
+    width: 1px;
+    height: 1px;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    pointer-events: none;
+    opacity: 0;
+    z-index: 9999;
+}
+md-menu-item[data-selected="true"] {
+    --menu-item-ink: var(--md-sys-color-on-secondary-container);
+    --md-menu-item-container-color: var(--md-sys-color-secondary-container);
+    background-color: var(--md-menu-item-container-color);
+}
+md-menu-item[data-tone="danger"],
+md-menu-item:is([data-tone="error"], [data-action="remove"]) {
+    --menu-item-ink: var(--md-sys-color-error);
+}
+md-menu-item:is([data-selected="true"], [data-tone="danger"], [data-tone="error"], [data-action="remove"]) {
+    --md-menu-item-label-text-color: var(--menu-item-ink);
+    --md-menu-item-leading-icon-color: var(--menu-item-ink);
+    --md-menu-item-trailing-icon-color: var(--menu-item-ink);
+    --md-menu-item-hover-state-layer-color: var(--menu-item-ink);
+    --md-menu-item-hover-state-layer-opacity: .08;
+    --md-menu-item-pressed-state-layer-color: var(--menu-item-ink);
+    color: var(--menu-item-ink);
+}
+md-menu-item > :is([slot="headline"], [slot="start"].icon, .popover-menu__check) {
+    color: var(--menu-item-ink, inherit);
+}
+@media (hover: hover) {
+    md-menu-item[data-tone="danger"]:not([disabled]):hover {
+        --md-menu-item-hover-state-layer-opacity: .04;
+        background-color: color-mix(in srgb, var(--md-sys-color-error) 4%, transparent);
+    }
+}
+.popover-menu__check {
+    --icon-size: 16px;
+    inline-size: 16px;
+    block-size: 16px;
 }
 
 .toast {
