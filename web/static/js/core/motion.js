@@ -1,4 +1,25 @@
 const running = new WeakMap();
+// CSS preferences do not stop Web Animations which are already in flight.
+const active = new Set();
+let stopWatching;
+
+function watchMotion(animation) {
+    active.add(animation);
+    if (stopWatching) return;
+    const media = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const cancel = () => {
+        if (reducedMotion()) for (const item of active) item.cancel();
+    };
+    const observer = new MutationObserver(cancel);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-reduced-motion'] });
+    media?.addEventListener('change', cancel);
+    stopWatching = () => {
+        observer.disconnect();
+        media?.removeEventListener('change', cancel);
+        stopWatching = undefined;
+    };
+}
+
 export function reducedMotion() {
     return globalThis.document?.documentElement?.dataset.reducedMotion === 'true' ||
         !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -14,6 +35,7 @@ async function animate(node, frames, { duration = 260, easing = 'cubic-bezier(.2
     if (signal?.aborted || reducedMotion() || !node.animate) return;
     const animation = node.animate(frames, { duration, easing });
     running.set(node, animation);
+    watchMotion(animation);
     const stop = () => animation.cancel();
     signal?.addEventListener('abort', stop, { once: true });
     try {
@@ -21,6 +43,8 @@ async function animate(node, frames, { duration = 260, easing = 'cubic-bezier(.2
     } catch (error) {
         if (error.name !== 'AbortError') throw error;
     } finally {
+        active.delete(animation);
+        if (!active.size) stopWatching?.();
         signal?.removeEventListener('abort', stop);
         if (running.get(node) === animation) running.delete(node);
     }
@@ -98,15 +122,18 @@ export function attachSlidingPill(container, itemSelector, isActive, { signal } 
         initialized = true;
     };
 
-    const schedule = (instant = false) => view.requestAnimationFrame(() => sync(instant));
     const mo = new MutationObserver(() => sync(false));
     mo.observe(container, { subtree: true, attributes: true, attributeFilter: ['aria-current', 'aria-selected', 'aria-pressed', 'class'] });
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => sync(true)) : null;
     ro?.observe(container);
-    view.addEventListener('resize', () => sync(true), { signal, passive: true });
-    schedule(true);
+    for (const item of container.querySelectorAll(itemSelector)) ro?.observe(item);
+    const resize = () => sync(true);
+    view.addEventListener('resize', resize, { signal, passive: true });
+    const frame = view.requestAnimationFrame(resize);
 
     const dispose = () => {
+        view.cancelAnimationFrame(frame);
+        view.removeEventListener('resize', resize);
         mo.disconnect();
         ro?.disconnect();
         pill.remove();

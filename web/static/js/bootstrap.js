@@ -24,11 +24,15 @@ const emptyAccount = () => ({ status: 'checking', user: null, error: null });
 
 function initialState(mode, storage) {
     return {
-        shell: { mode: mode === 'login' ? 'login' : 'room', ...readAppearance(storage), activeSection: 'discover' },
+        shell: {
+            mode: mode === 'login' ? 'login' : 'room', ...readAppearance(storage),
+            activeSection: 'discover', viewport: 'desktop',
+            libraryOpen: false, searchOpen: false, appearanceOpen: false
+        },
         preferences: { username: '', audioLevel: 'standard' },
         room: { status: 'none', snapshot: null, connection: 'waiting', sync: 'idle', syncError: null, lastSyncedAt: 0 },
         pool: { status: 'idle', data: null, error: null },
-        search: { source: 'ncm', query: '', page: 1, resultType: null, state: 'idle', error: null,
+        search: { source: 'ncm', query: '', draft: '', requestId: 0, page: 1, resultType: null, state: 'idle', error: null,
             items: [], total: 0, hasMore: false, playlist: null, biliVideo: null },
         admin: { status: 'checking', error: null, epoch: 0 },
         ncmAccount: emptyAccount(), biliAccount: emptyAccount()
@@ -65,7 +69,7 @@ export function bootstrapApp({
     const adminSession = createAdminSession({ api, store, bus, overlays });
     const services = { roomSession, queueCommands, adminSession };
     const faults = createFaultInjector({ enabled: enableFaults === true });
-    const shell = createShell({ root, store, storage, api, overlays, roomSession, queueCommands });
+    const shell = createShell({ root, store, storage, api, overlays, bus, sourceRegistry, roomSession, queueCommands });
     const boundaries = {};
     const owner = new AbortController();
     const { signal } = owner;

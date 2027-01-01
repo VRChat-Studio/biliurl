@@ -7,7 +7,7 @@
     color: var(--ink);
     font: 100%/1.5 var(--font-sans);
     -webkit-text-size-adjust: 100%;
-    scroll-padding-block: var(--sticky-offset, 96px) var(--bottom-offset, 16px);
+    -webkit-font-smoothing: antialiased;
 }
 
 body {
@@ -28,7 +28,20 @@ body {
 :where(h3, h4) { font: var(--type-title-md); }
 :where(a) { color: var(--brand); text-underline-offset: .18em; }
 :where(code, kbd, pre) { font-family: var(--font-mono); }
-:where(time, output, [data-numeric]) { font-variant-numeric: tabular-nums; }
+:where(time, output, [data-numeric], .tabular-nums, [data-room-code], [data-queue-count]) {
+    font-variant-numeric: tabular-nums;
+}
+
+:where(.app-shell :is(main, aside, section, nav, article, form, header, footer, div)) {
+    min-inline-size: 0;
+}
+:where(.app-shell *) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--outline) transparent;
+}
+:where(.app-shell button) { -webkit-tap-highlight-color: transparent; }
+:where(.app-shell button > *) { pointer-events: none; }
+:where(.app-shell input[type="search"])::-webkit-search-cancel-button { display: none; }
 
 :where(button, input, select, textarea) {
     font: inherit;
@@ -130,6 +143,7 @@ summary::-webkit-details-marker { display: none; }
 [data-reduced-motion="true"] *::after,
 [data-reduced-motion="true"] dialog::backdrop {
     animation: none !important;
+    animation-play-state: paused !important;
     transition: none !important;
     scroll-behavior: auto !important;
 }
@@ -137,6 +151,7 @@ summary::-webkit-details-marker { display: none; }
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after, dialog::backdrop {
         animation: none !important;
+        animation-play-state: paused !important;
         transition: none !important;
         scroll-behavior: auto !important;
     }
