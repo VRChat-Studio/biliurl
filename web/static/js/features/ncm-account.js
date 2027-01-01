@@ -1,0 +1,213 @@
+import { createQrDisclosure } from '../shell.js';
+
+export function createFeature(ctx) {
+    const { store, signal, root, overlays, sessionStorage } = ctx;
+    const api = ctx.api.ncmAccount;
+    const find = selector => root.querySelector(selector);
+    const account = () => store.get('ncmAccount');
+    const epoch = store.get('admin').epoch;
+    const active = () => !signal.aborted && store.get('admin').epoch === epoch &&
+        store.get('admin').status === 'unlocked';
+    const toast = (message, type = 'success') => overlays.toast.show(message, type, { signal });
+    const cooldownKey = 'ncm_sms_deadline';
+    let deadline = Number(sessionStorage.get(cooldownKey)) || 0;
+    let serial = 0;
+    let qr, cancelTick, sending = false, busy = false;
+
+    function render() {
+        const { status, user, error } = account();
+        const line = find('.account-status');
+        root.dataset.account = line.dataset.account = status;
+        line.textContent = user ? '已登录 · ' + user.name + (user.uid ? ' · UID ' + user.uid : '') :
+            error || ({ checking: '正在检查网易云账号…', guest: '未登录网易云账号，请选择登录方式',
+                expired: '网易云登录已失效，请重新登录' })[status];
+        find('[data-logout]').hidden = !user;
+        find('[data-retry]').hidden = status !== 'error';
+    }
+
+    async function info() {
+        if (!active()) return;
+        const request = ++serial;
+        const wasLoggedIn = account().status === 'authenticated';
+        let data;
+        try {
+            data = await api.info({ signal });
+        } catch (error) {
+            if (active() && request === serial) store.update('ncmAccount', {
+                status: 'error', error: '账号检查失败，请重试', user: null
+            });
+            return;
+        }
+        if (!active() || request !== serial) return;
+        const user = data.code === 200 && (data.profile || data.account) ? {
+            name: data.profile?.nickname || '网易云用户', uid: data.account?.id || data.profile?.userId
+        } : null;
+        store.update('ncmAccount', { user, status: user ? 'authenticated' : wasLoggedIn ? 'expired' : 'guest', error: null });
+        return !!user;
+    }
+
+    function countdown() {
+        const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        const button = find('[data-send]');
+        button.disabled = sending || left > 0;
+        button.textContent = sending ? '发送中…' : left ? left + ' 秒后重试' : '发送验证码';
+        if (left && !cancelTick) cancelTick = ctx.interval(countdown, 1000);
+        if (!left && cancelTick) {
+            cancelTick();
+            cancelTick = null;
+            sessionStorage.remove(cooldownKey);
+        }
+    }
+
+    function phone(form) {
+        const value = form.querySelector('input[type="tel"]').value.trim();
+        if (/^\d{11}$/.test(value)) return value;
+        toast('请输入有效的 11 位手机号', 'error');
+    }
+
+    async function send() {
+        if (!active() || sending || deadline > Date.now()) return;
+        const number = phone(find('.login-form--sms'));
+        if (!number) return;
+        sending = true;
+        countdown();
+        try {
+            await api.sendSms(number, { signal });
+            if (!active()) return;
+            deadline = Date.now() + 60000;
+            sessionStorage.set(cooldownKey, deadline);
+            toast('验证码已发送，请查收短信');
+        } catch (error) {
+            if (active()) toast(error.status === 429 ? '短信发送过于频繁，请稍后重试' : error.message, 'error');
+        } finally {
+            sending = false;
+            if (active()) countdown();
+        }
+    }
+
+    async function submit(button, action, message, form) {
+        if (busy || !active()) return;
+        busy = button.disabled = true;
+        serial++;
+        qr.close();
+        try {
+            await action();
+            if (!active()) return;
+            form?.reset();
+            if (button.hasAttribute('data-logout')) {
+                store.update('ncmAccount', { user: null, status: 'guest', error: null });
+            }
+            const ok = await info();
+            if (active()) {
+                if (form && !ok) toast('未能确认网易云登录状态，请检查账号', 'error');
+                else toast(message);
+            }
+        } catch (error) {
+            if (!active()) return;
+            toast(error.status === 404 ? '未找到可刷新的网易云 Cookie' : error.message, 'error');
+            if (error.status === 404) await info();
+        } finally {
+            busy = button.disabled = false;
+        }
+    }
+
+    function login(event) {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const button = form.querySelector('[type="submit"]');
+        const value = form.querySelector('[data-value]').value.trim();
+        if (form.dataset.slot === 'cookie-login') {
+            if (value.length < 10) return toast('请输入有效的 Cookie 字符串', 'error');
+            return submit(button, () => api.importCookie(value, { signal }), 'Cookie 已导入', form);
+        }
+        const number = phone(form);
+        if (!number) return;
+        const sms = form.dataset.slot === 'sms-login';
+        if (!value) return toast(sms ? '请输入验证码' : '请输入密码', 'error');
+        return submit(button, () => sms ? api.verifySms(number, value, { signal }) :
+            api.passwordLogin(number, value, { signal }), '网易云账号登录成功', form);
+    }
+
+    function select(method) {
+        if (busy) return;
+        const opening = method === 'qr' && find('.qr-login').inert;
+        if (!opening) qr.close();
+        for (const button of root.querySelectorAll('[data-method]')) {
+            button.setAttribute('aria-pressed', String(button.dataset.method === method && (method !== 'qr' || opening)));
+        }
+        for (const form of root.querySelectorAll('form')) form.hidden = form.dataset.slot !== method + '-login';
+        if (method === 'sms') countdown();
+        if (opening) return qr.start();
+    }
+
+    function mount() {
+        root.dataset.platform = 'ncm';
+        root.classList.add('panel');
+        root.innerHTML = `
+            <header class="account-section__header">
+                <h2>网易云音乐</h2>
+                <div class="button-group">
+                    <button class="button button--text" type="button" data-cookie>刷新 Cookie</button>
+                    <button class="button button--danger" type="button" data-logout hidden>退出网易云</button>
+                </div>
+            </header>
+            <p class="account-status" data-slot="account-status" role="status"></p>
+            <button type="button" class="button" data-retry hidden>重试</button>
+            <div class="login-methods" data-slot="login-methods" role="group" aria-label="网易云登录方式">
+                <button type="button" class="segmented-control__item" data-method="qr" data-qr-trigger aria-controls="ncm-qr">扫码</button>
+                <button type="button" class="segmented-control__item" data-method="sms">短信</button>
+                <button type="button" class="segmented-control__item" data-method="password">密码</button>
+                <button type="button" class="segmented-control__item" data-method="cookie">Cookie</button>
+            </div>
+            <div class="qr-login" id="ncm-qr" data-slot="qr-login" data-open="false" inert></div>
+            <form class="login-form login-form--sms" data-slot="sms-login" method="post" hidden>
+                <label class="field">手机号<input class="field__control" type="tel" maxlength="11" inputmode="numeric" autocomplete="tel"></label>
+                <label class="field">短信验证码<input class="field__control" data-value maxlength="6" inputmode="numeric" autocomplete="one-time-code"></label>
+                <button type="button" class="button button--tonal" data-send>发送验证码</button>
+                <button type="submit" class="button button--filled">短信登录</button>
+            </form>
+            <form class="login-form login-form--password" data-slot="password-login" method="post" hidden>
+                <label class="field">手机号<input class="field__control" type="tel" maxlength="11" inputmode="numeric" autocomplete="username"></label>
+                <label class="field">网易云密码<input class="field__control" type="password" data-value autocomplete="current-password"></label>
+                <button type="submit" class="button button--filled">密码登录</button>
+            </form>
+            <form class="login-form login-form--cookie" data-slot="cookie-login" method="post" hidden>
+                <label class="field">完整的网易云 Cookie<textarea class="field__control" data-value autocomplete="off" spellcheck="false"></textarea></label>
+                <p class="field__hint">从浏览器开发者工具复制 Cookie，导入后立即刷新服务端缓存。</p>
+                <button type="submit" class="button button--filled">导入 Cookie</button>
+            </form>`;
+        qr = createQrDisclosure(ctx, {
+            label: '网易云音乐', lifetime: 120000,
+            async generate(signal) {
+                const { unikey } = await api.qrKey({ signal });
+                const { qrimg } = await api.qrCreate(unikey, { signal });
+                return { key: unikey, image: qrimg };
+            },
+            check: api.qrCheck, states: { 801: 'waiting', 802: 'scanned', 803: 'success', 800: 'expired' },
+            success: info
+        });
+        ctx.subscribe('ncmAccount', s => s, ctx.requestRender);
+        for (const button of root.querySelectorAll('[data-method]')) {
+            ctx.listen(button, 'click', () => select(button.dataset.method));
+        }
+        for (const form of root.querySelectorAll('form')) ctx.listen(form, 'submit', login);
+        ctx.listen(find('[data-send]'), 'click', send);
+        ctx.listen(find('[data-retry]'), 'click', info);
+        ctx.listen(find('[data-cookie]'), 'click', event =>
+            submit(event.currentTarget, () => api.refreshCookie({ signal }), 'Cookie 缓存已刷新'));
+        ctx.listen(find('[data-logout]'), 'click', async event => {
+            const button = event.currentTarget;
+            if (await overlays.dialog.confirm({ title: '退出网易云', message: '确定退出服务端的网易云音乐账号吗？', accept: '退出', signal })) {
+                return submit(button, () => api.logout({ signal }), '已退出网易云账号');
+            }
+        });
+        ctx.listen(root.ownerDocument, 'visibilitychange', countdown);
+        ctx.subscribe('shell', s => s.mode, mode => {
+            if (mode === 'login') return info();
+            qr.close();
+            for (const form of root.querySelectorAll('form')) form.reset();
+        }, { immediate: true });
+        countdown();
+    }
+    return { mount, render };
+}

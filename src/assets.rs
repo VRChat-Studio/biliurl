@@ -54,6 +54,17 @@ static_assets! {
     "js/sources/ncm.js" => JS,
     "js/sources/playlist.js" => JS,
     "js/sources/bilibili.js" => JS,
+    "js/shell.js" => JS,
+    "js/bootstrap.js" => JS,
+    "js/services/room-session.js" => JS,
+    "js/services/queue-commands.js" => JS,
+    "js/services/admin-session.js" => JS,
+    "js/features/room-stage.js" => JS,
+    "js/features/queue-panel.js" => JS,
+    "js/features/search-hub.js" => JS,
+    "js/features/auth-admin.js" => JS,
+    "js/features/ncm-account.js" => JS,
+    "js/features/bili-account.js" => JS,
 }
 
 pub async fn serve_static(Path(path): Path<String>) -> Response {

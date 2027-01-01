@@ -1,0 +1,147 @@
+export function createFeature(ctx) {
+    const { root, store, adminSession, overlays, signal } = ctx;
+    const find = selector => root.querySelector(selector);
+    const admin = () => store.get('admin');
+    const visible = () => store.get('shell').mode === 'login';
+    const notify = message => overlays.toast.show(message, 'success', { signal });
+    let confirmation;
+
+    function expand(open) {
+        const trigger = find('.disclosure__trigger');
+        const content = find('#password-content');
+        if (!open && content.contains(root.ownerDocument.activeElement)) trigger.focus();
+        trigger.setAttribute('aria-expanded', String(open));
+        content.dataset.open = find('.disclosure').dataset.open = String(open);
+        content.inert = !open;
+        if (!open) {
+            confirmation?.abort();
+            find('.password-change__body').reset();
+            find('.pwd-change-result').textContent = '';
+        }
+    }
+
+    function render() {
+        const { status, error, epoch } = admin();
+        const unlocked = status === 'unlocked';
+        const pending = status === 'checking' || status === 'unlocking';
+        const input = find('#admin-password');
+        root.dataset.admin = status;
+        find('.admin-lock').hidden = unlocked;
+        find('[data-privileged]').hidden = find('[data-privileged]').inert = !unlocked;
+        find('.admin-lock__error').textContent = status === 'expired'
+            ? '管理员会话已过期，请重新输入管理密码。' : error || '';
+        input.disabled = find('[data-unlock]').disabled = pending;
+        find('[data-unlock]').textContent = pending ? (status === 'checking' ? '检查中…' : '验证中…') : '解锁登录管理';
+        if (unlocked) {
+            input.value = '';
+            find('.pwd-change-result').textContent = error || '';
+            ctx.gateRendered(epoch);
+        } else {
+            expand(false);
+            if (visible() && !pending) input.focus();
+        }
+    }
+
+    async function change(event) {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const button = form.querySelector('button');
+        if (button.disabled || admin().status !== 'unlocked') return;
+        const currentPassword = find('#current-password').value.trim();
+        const newPassword = find('#new-password').value.trim();
+        const repeat = find('#repeat-password').value.trim();
+        const result = find('.pwd-change-result');
+        result.textContent = !currentPassword ? '请输入当前管理密码' :
+            Array.from(newPassword).length < 6 ? '新密码至少 6 位' :
+            newPassword !== repeat ? '两次输入的新密码不一致' :
+            newPassword === currentPassword ? '新密码不能与当前密码相同' : '';
+        if (result.textContent) return;
+        const epoch = admin().epoch;
+        const dialog = confirmation = new AbortController();
+        button.disabled = true;
+        try {
+            const accepted = await overlays.dialog.confirm({
+                title: '修改管理密码', message: '修改后所有管理会话将失效，需要用新密码重新解锁。VR 点歌不受影响。',
+                accept: '确认修改', signal: dialog.signal
+            });
+            if (!accepted || dialog.signal.aborted || signal.aborted || admin().epoch !== epoch) return;
+            if (await adminSession.changePassword({ currentPassword, newPassword })) {
+                notify('密码已修改，请使用新密码重新解锁');
+            }
+        } finally {
+            button.disabled = false;
+            confirmation = undefined;
+        }
+    }
+
+    function mount() {
+        root.innerHTML = `
+            <section class="admin-lock panel" data-slot="admin-lock">
+                <svg class="icon icon--lg" aria-hidden="true"><use href="#i-lock-keyhole"/></svg>
+                <h2>管理员登录验证</h2>
+                <p class="field__hint">管理服务端账号及修改密码需要验证。VR 点歌无需密码。</p>
+                <form class="admin-lock__form" method="post">
+                    <label class="field" for="admin-password">管理密码
+                        <input class="field__control" type="password" id="admin-password" autocomplete="current-password" aria-describedby="admin-error">
+                    </label>
+                    <p id="admin-error" class="admin-lock__error" data-slot="admin-unlock-error" role="alert"></p>
+                    <button type="submit" class="button button--filled" data-unlock>解锁登录管理</button>
+                </form>
+            </section>
+            <div data-privileged hidden inert>
+                <header class="admin-toolbar" data-slot="admin-toolbar">
+                    <h2>管理员已解锁</h2>
+                    <button class="button button--danger" type="button" data-logout>退出管理</button>
+                </header>
+                <section class="password-change disclosure" data-slot="password-change" data-open="false">
+                    <button class="disclosure__trigger" aria-controls="password-content" aria-expanded="false" type="button">
+                        修改管理密码<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+                    </button>
+                    <div class="disclosure__content" id="password-content" data-open="false" inert>
+                        <div>
+                            <form class="password-change__body" method="post">
+                                <label class="field">当前密码<input id="current-password" class="field__control" type="password" autocomplete="current-password"></label>
+                                <label class="field">新密码（至少 6 位）<input id="new-password" class="field__control" type="password" autocomplete="new-password"></label>
+                                <label class="field">确认新密码<input id="repeat-password" class="field__control" type="password" autocomplete="new-password"></label>
+                                <p class="pwd-change-result" data-tone="error" role="alert"></p>
+                                <button class="button button--filled" type="submit">保存新密码</button>
+                            </form>
+                        </div>
+                    </div>
+                </section>
+            </div>`;
+        ctx.onDispose(() => {
+            ctx.revoke();
+            confirmation?.abort();
+            root.querySelector('[data-privileged]')?.remove();
+        });
+        ctx.listen(find('.admin-lock__form'), 'submit', async event => {
+            event.preventDefault();
+            const input = find('#admin-password');
+            if (input.disabled) return;
+            if (!input.value.trim()) {
+                find('.admin-lock__error').textContent = '请输入管理密码';
+                input.focus();
+                return;
+            }
+            if (await adminSession.unlock(input.value.trim())) {
+                ctx.storage.remove('access_hash');
+                notify('登录管理已解锁');
+            } else if (!signal.aborted && visible()) input.select();
+        });
+        ctx.listen(find('[data-logout]'), 'click', async () => {
+            if (await adminSession.logout()) notify('已退出登录管理');
+        });
+        ctx.listen(find('.disclosure__trigger'), 'click', () => expand(find('#password-content').inert));
+        ctx.listen(find('.password-change__body'), 'submit', change);
+        ctx.subscribe('admin', s => s, ctx.requestRender);
+        ctx.subscribe('shell', s => s.mode, mode => {
+            if (mode === 'login') ctx.requestRender();
+            else {
+                expand(false);
+                find('#admin-password').value = '';
+            }
+        });
+    }
+    return { mount, render };
+}

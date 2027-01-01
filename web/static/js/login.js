@@ -1,114 +1,55 @@
-// NCM Video Service - Login Page JavaScript
-// 访问密码登录页面脚本
+import { createStorage } from './core/storage.js';
+import { createApi } from './api/index.js';
+import { bindAppearance } from './shell.js';
 
-function initTheme() {
-    const savedTheme = localStorage.getItem('theme') || 'light';
-    document.documentElement.setAttribute('data-theme', savedTheme);
-    updateThemeIcon(savedTheme);
+const local = createStorage();
+const session = createStorage('sessionStorage');
+const { auth } = createApi();
+const form = document.getElementById('loginForm');
+const input = document.getElementById('password');
+const button = document.getElementById('submitBtn');
+const text = document.getElementById('btnText');
+const icon = button.querySelector('svg');
+const message = document.getElementById('errorMessage');
+
+bindAppearance(document, local);
+input.focus();
+
+function showError(value) {
+    message.textContent = value;
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
 }
 
-function toggleTheme() {
-    const html = document.documentElement;
-    const currentTheme = html.getAttribute('data-theme');
-    const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
-    html.setAttribute('data-theme', newTheme);
-    localStorage.setItem('theme', newTheme);
-    updateThemeIcon(newTheme);
-}
-
-function updateThemeIcon(theme) {
-    const sunIcon = document.getElementById('sunIcon');
-    const moonIcon = document.getElementById('moonIcon');
-    if (!sunIcon || !moonIcon) return;
-    if (theme === 'dark') {
-        sunIcon.style.display = 'none';
-        moonIcon.style.display = 'block';
-    } else {
-        sunIcon.style.display = 'block';
-        moonIcon.style.display = 'none';
+form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const password = input.value.trim();
+    if (!password) return showError('请输入访问密码');
+    message.textContent = '';
+    input.removeAttribute('aria-invalid');
+    button.disabled = input.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    text.textContent = '验证中…';
+    icon.removeAttribute('hidden');
+    icon.classList.add('loader');
+    try {
+        const data = await auth.verify(password);
+        local.remove('access_hash');
+        if (data.token) session.set('access_token', data.token);
+        else session.remove('access_token');
+        input.value = '';
+        text.textContent = '验证成功';
+        icon.querySelector('use').setAttribute('href', '/static/icons/sprite.svg#i-check');
+        setTimeout(() => location.assign('/'), 400);
+    } catch (error) {
+        button.disabled = input.disabled = false;
+        icon.setAttribute('hidden', '');
+        text.textContent = '进入系统';
+        if (error.status === 401) input.value = '';
+        showError(error.status === 429 ? '尝试过于频繁，请稍后再试' : error.message || '验证失败，请重试');
+    } finally {
+        button.removeAttribute('aria-busy');
+        icon.classList.remove('loader');
     }
-}
-
-if (window.matchMedia('(pointer: fine)').matches) {
-    document.addEventListener('mousemove', (e) => {
-        const x = (e.clientX / window.innerWidth) * 100;
-        const y = (e.clientY / window.innerHeight) * 100;
-        document.body.style.setProperty('--mouse-x', x + '%');
-        document.body.style.setProperty('--mouse-y', y + '%');
-    });
-}
-
-document.addEventListener('DOMContentLoaded', function() {
-    const form = document.getElementById('loginForm');
-    const passwordInput = document.getElementById('password');
-    const submitBtn = document.getElementById('submitBtn');
-    const btnText = document.getElementById('btnText');
-    const errorMessage = document.getElementById('errorMessage');
-
-    initTheme();
-    passwordInput.focus();
-
-    form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-
-        const password = passwordInput.value.trim();
-        if (!password) {
-            showError('请输入密码');
-            return;
-        }
-
-        submitBtn.disabled = true;
-        btnText.innerHTML = '<span class="loading"></span>验证中...';
-        hideError();
-
-        try {
-            const response = await fetch('/auth/verify', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ password })
-            });
-
-            const data = await response.json();
-
-            if (response.ok && data.code === 200) {
-                // 清理旧版静态哈希存储，仅保存当前会话令牌供构建 /video 链接
-                localStorage.removeItem('access_hash');
-                if (data.token) {
-                    sessionStorage.setItem('access_token', data.token);
-                }
-
-                btnText.innerHTML = '<span class="success-icon">✓</span>验证成功';
-                setTimeout(() => {
-                    window.location.href = '/';
-                }, 400);
-            } else {
-                showError(data.message || '密码错误，请重试');
-                submitBtn.disabled = false;
-                btnText.textContent = '进入系统';
-                passwordInput.value = '';
-                passwordInput.focus();
-            }
-        } catch (error) {
-            showError('网络错误，请稍后重试');
-            submitBtn.disabled = false;
-            btnText.textContent = '进入系统';
-        }
-    });
-
-    function showError(message) {
-        errorMessage.textContent = '✕ ' + message;
-        errorMessage.style.display = 'block';
-    }
-
-    function hideError() {
-        errorMessage.style.display = 'none';
-    }
-
-    passwordInput.addEventListener('keypress', (e) => {
-        if (e.key === 'Enter') {
-            form.dispatchEvent(new Event('submit'));
-        }
-    });
 });

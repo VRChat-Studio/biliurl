@@ -1160,6 +1160,17 @@ async fn static_frontend_assets_have_module_mime_and_no_store() {
         "js/sources/ncm.js",
         "js/sources/playlist.js",
         "js/sources/bilibili.js",
+        "js/shell.js",
+        "js/bootstrap.js",
+        "js/services/room-session.js",
+        "js/services/queue-commands.js",
+        "js/services/admin-session.js",
+        "js/features/room-stage.js",
+        "js/features/queue-panel.js",
+        "js/features/search-hub.js",
+        "js/features/auth-admin.js",
+        "js/features/ncm-account.js",
+        "js/features/bili-account.js",
     ] {
         let uri = format!("/static/{path}?v=1");
         let response = env.send(Request::get(uri).body(Body::empty()).unwrap()).await;
