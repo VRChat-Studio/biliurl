@@ -48,16 +48,36 @@
     transition: grid-template-columns var(--duration-panel) var(--ease-emphasized);
 }
 .island {
+    overflow: clip;
+    display: flex;
+    flex-direction: column;
     min-block-size: 0;
     min-inline-size: 0;
-    overflow: auto;
+}
+/* Each mount between the island and the scrollport must be allowed to shrink. */
+:where(#slot-room-stage, .station-page, #slot-search-hub, #slot-queue-panel),
+.room-pane, .stage-pane, .queue-pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-block-size: 0;
+    min-inline-size: 0;
+}
+.pane-scroll, [data-slot="admin-page"] {
+    flex: 1 1 0;
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
     overscroll-behavior: contain;
     scroll-padding-block: 12px;
 }
-.library-pane { padding: 16px; }
-#slot-room-stage { min-block-size: 100%; display: flex; flex-direction: column; }
 .main-stage { container: stage / inline-size; }
-.admin-page, #slot-search-hub > .module-error-card { margin: var(--stage-padding); }
+.admin-page { padding: var(--stage-padding); }
+:is(#slot-room-stage, #slot-search-hub, #slot-queue-panel) > .module-error-card {
+    margin: var(--stage-padding);
+    overflow-y: auto;
+}
 .admin-content {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -68,20 +88,7 @@
 @container stage (min-width: 680px) {
     .admin-content { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.playback-pane {
-    display: flex;
-    flex-direction: column;
-    inline-size: var(--shell-playback-width);
-    overflow: hidden;
-}
-#slot-queue-panel {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    min-block-size: 0;
-    overflow: auto;
-}
-#slot-queue-panel > .module-error-card { margin: auto 12px; }
+.playback-pane { inline-size: var(--shell-playback-width); }
 
 .player-bar {
     display: grid;
