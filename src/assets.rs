@@ -8,6 +8,7 @@ pub const INDEX_HTML: &str = include_str!("../web/templates/index.html");
 pub const LOGIN_HTML: &str = include_str!("../web/templates/login.html");
 
 const CSS: &str = "text/css; charset=utf-8";
+const SVG: &str = "image/svg+xml; charset=utf-8";
 const JS: &str = "application/javascript; charset=utf-8";
 
 macro_rules! static_assets {
@@ -24,6 +25,12 @@ macro_rules! static_assets {
 static_assets! {
     "css/login.css" => CSS,
     "css/main.css" => CSS,
+    "css/tokens.css" => CSS,
+    "css/base.css" => CSS,
+    "css/layout.css" => CSS,
+    "css/components.css" => CSS,
+    "css/features.css" => CSS,
+    "icons/sprite.svg" => SVG,
     "js/app.js" => JS,
     "js/login.js" => JS,
     "js/core/event-bus.js" => JS,

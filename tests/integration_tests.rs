@@ -1131,6 +1131,12 @@ async fn static_frontend_assets_have_module_mime_and_no_store() {
     for path in [
         "css/main.css",
         "css/login.css",
+        "css/tokens.css",
+        "css/base.css",
+        "css/layout.css",
+        "css/components.css",
+        "css/features.css",
+        "icons/sprite.svg",
         "js/app.js",
         "js/login.js",
         "js/core/event-bus.js",
@@ -1160,6 +1166,8 @@ async fn static_frontend_assets_have_module_mime_and_no_store() {
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         let mime = if path.ends_with(".css") {
             "text/css; charset=utf-8"
+        } else if path.ends_with(".svg") {
+            "image/svg+xml; charset=utf-8"
         } else {
             "application/javascript; charset=utf-8"
         };

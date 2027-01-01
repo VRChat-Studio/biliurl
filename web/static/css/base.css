@@ -1,0 +1,142 @@
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+
+:root {
+    background: var(--canvas);
+    color: var(--ink);
+    font: 100%/1.5 var(--font-sans);
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-block: var(--sticky-offset, 96px) var(--bottom-offset, 16px);
+}
+
+body {
+    margin: 0;
+    min-block-size: 100vh;
+    min-block-size: 100dvh;
+    background: var(--canvas);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    transition: var(--state-transition);
+}
+
+:where(h1, h2, h3, h4, p, figure, ul, ol, dialog, fieldset) { margin: 0; }
+:where(ul, ol, fieldset, dialog) { padding: 0; }
+:where(fieldset, dialog, button, input, select, textarea) { border: 0; }
+:where(h1) { font: var(--type-headline-md); }
+:where(h2) { font: var(--type-title-lg); }
+:where(h3, h4) { font: var(--type-title-md); }
+:where(a) { color: var(--brand); text-underline-offset: .18em; }
+:where(code, kbd, pre) { font-family: var(--font-mono); }
+:where(time, output, [data-numeric]) { font-variant-numeric: tabular-nums; }
+
+:where(button, input, select, textarea) {
+    font: inherit;
+    color: inherit;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
+:where(button, summary, select, a[href], input:not([type="hidden"]), textarea,
+    [role="button"], [role="tab"], [role="menuitem"], .button, .icon-button, .btn,
+    .pagination__button, .toast__action, .segmented-control__item, .overflow-menu__item) {
+    min-inline-size: var(--size-touch);
+    min-block-size: var(--size-touch);
+    touch-action: manipulation;
+}
+
+:where(button, summary, select, [role="button"], [role="menuitem"], [role="tab"]) {
+    cursor: pointer;
+}
+
+:where(a[href], button, summary, [role="button"], [role="tab"], [role="menuitem"]) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    overflow-wrap: anywhere;
+}
+
+:where(button, [role="button"], [role="tab"], [role="menuitem"]) {
+    padding: var(--space-2) var(--space-3);
+    background: transparent;
+    border-radius: var(--radius-lg);
+    font: var(--type-label-lg);
+    transition: var(--state-transition), transform var(--duration-xs) var(--ease-standard);
+}
+
+:where(button, [role="button"], [role="tab"], [role="menuitem"]):active:where(:not(:disabled, [aria-disabled="true"])) {
+    background-color: var(--pressed);
+}
+
+:where(:disabled, [aria-disabled="true"]) {
+    cursor: not-allowed;
+    opacity: .48;
+}
+
+:where(button, [role="button"])[aria-busy="true"] { cursor: progress; }
+:where(summary) { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+:where(img, video, svg) { display: block; max-inline-size: 100%; }
+:where(svg) { flex-shrink: 0; }
+:where(button, [role="button"]) > svg { pointer-events: none; }
+
+.icon {
+    inline-size: var(--icon-size, var(--size-icon-md));
+    block-size: var(--icon-size, var(--size-icon-md));
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+}
+.icon--sm { --icon-size: var(--size-icon-sm); }
+.icon--lg { --icon-size: var(--size-icon-lg); }
+
+:focus-visible {
+    outline: 3px solid var(--focus-color, var(--brand));
+    outline-offset: 2px;
+}
+
+[hidden]:not([hidden="until-found"]) { display: none !important; }
+
+.sr-only, .visually-hidden {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+    :focus-visible { outline-color: Highlight; }
+    :is([aria-selected="true"], [aria-current="true"], [data-track="playing"]) {
+        color: Highlight;
+        text-decoration: underline;
+    }
+}
+
+/* Both switches also cover generated indicators and the native modal backdrop. */
+[data-reduced-motion="true"],
+[data-reduced-motion="true"] *,
+[data-reduced-motion="true"]::before,
+[data-reduced-motion="true"]::after,
+[data-reduced-motion="true"] *::before,
+[data-reduced-motion="true"] *::after,
+[data-reduced-motion="true"] dialog::backdrop {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after, dialog::backdrop {
+        animation: none !important;
+        transition: none !important;
+        scroll-behavior: auto !important;
+    }
+}
