@@ -7,7 +7,7 @@ export function safeImageUrl(value, size = '') {
         const origin = globalThis.location?.origin;
         const url = new URL(value.trim(), origin && origin !== 'null' ? origin : 'https://localhost');
         if (!['http:', 'https:'].includes(url.protocol)) return '';
-        if (/(^|\.)hdslb\.com$/i.test(url.hostname)) url.protocol = 'https:';
+        if (/(^|\.)(hdslb\.com|126\.net)$/i.test(url.hostname)) url.protocol = 'https:';
         url.search = '';
         if (size && /(^|\.)126\.net$/i.test(url.hostname)) url.searchParams.set('param', size);
         return url.href;

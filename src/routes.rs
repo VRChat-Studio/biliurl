@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use tracing::warn;
 use url::Url;
 
-use crate::assets::{serve_static, INDEX_HTML};
+use crate::assets::{serve_static, DEV_INTERFACE_HTML, INDEX_HTML};
 use crate::auth::{
     build_delete_cookie_header, build_session_cookie_header, extract_session_token, get_real_ip,
     is_cookie_secure, now_unix_secs_i64, LEGACY_COOKIE_NAME, SESSION_COOKIE_NAME,
@@ -84,6 +84,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let mut router = Router::new()
         // Core UI & meta
         .route("/", get(root))
+        .route("/dev/interface", get(dev_interface))
+        .route("/dev/interface/", get(dev_interface))
         .route("/static/{*path}", get(serve_static))
         .route("/api", get(api_info))
         .route("/favicon.ico", get(favicon))
@@ -669,6 +671,17 @@ mod flex_serde {
 
 async fn root() -> Response {
     Html(INDEX_HTML).into_response()
+}
+
+async fn dev_interface() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+    );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
+    (StatusCode::OK, headers, Html(DEV_INTERFACE_HTML)).into_response()
 }
 
 async fn api_info(State(state): State<Arc<AppState>>) -> Response {

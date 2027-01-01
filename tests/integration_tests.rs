@@ -1149,6 +1149,7 @@ async fn static_frontend_assets_have_module_mime_and_no_store() {
     let env = TestEnv::new().await;
     for path in [
         "css/main.css",
+        "css/md3e.css",
         "css/login.css",
         "css/tokens.css",
         "css/base.css",
@@ -1157,6 +1158,7 @@ async fn static_frontend_assets_have_module_mime_and_no_store() {
         "css/features.css",
         "icons/sprite.svg",
         "js/app.js",
+        "js/md3e-app.js",
         "js/login.js",
         "js/core/event-bus.js",
         "js/core/store.js",
@@ -1210,6 +1212,19 @@ async fn static_frontend_assets_have_module_mime_and_no_store() {
         assert_eq!(headers[header::PRAGMA], "no-cache", "{path}");
         assert_eq!(headers[header::EXPIRES], "0", "{path}");
         assert!(!resp_bytes(response).await.is_empty(), "{path}");
+    }
+    for path in ["/dev/interface", "/dev/interface/"] {
+        let response = env.send(Request::get(path).body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "no-cache, no-store, must-revalidate",
+            "{path}"
+        );
+        let body = String::from_utf8(resp_bytes(response).await).unwrap();
+        assert!(body.contains("/static/css/md3e.css"), "{path}");
+        assert!(body.contains("/static/js/md3e-app.js"), "{path}");
+        assert!(body.contains(r#"data-slot="app""#), "{path}");
     }
     for path in ["/static/js/core/missing.js", "/static/templates/index.html"] {
         let response = env.send(Request::get(path).body(Body::empty()).unwrap()).await;
