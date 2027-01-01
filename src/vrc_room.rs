@@ -147,6 +147,42 @@ pub enum AddMode {
     PlayNow,
 }
 
+/// Counts resolved tracks, not raw query strings. Only capacity-driven tail
+/// removals are evictions; replacing a playlist is an explicit user action.
+#[derive(Debug, Serialize)]
+pub(crate) struct QueueResult {
+    limit: usize,
+    requested: usize,
+    pub(crate) accepted: usize,
+    skipped: usize,
+    evicted: usize,
+    outcome: &'static str,
+}
+
+impl QueueResult {
+    fn new(requested: usize, accepted: usize, evicted: usize) -> Self {
+        let outcome = if requested == 0 {
+            "empty"
+        } else if accepted == 0 {
+            "queue_full"
+        } else if evicted > 0 {
+            "evicted"
+        } else if accepted < requested {
+            "partial"
+        } else {
+            "added"
+        };
+        Self {
+            limit: MAX_QUEUE_ITEMS,
+            requested,
+            accepted,
+            skipped: requested - accepted,
+            evicted,
+            outcome,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VrcAction {
     Next,
@@ -1858,6 +1894,17 @@ impl VrcRoomManager {
         mode: AddMode,
         items: Vec<QueueTrack>,
     ) -> Result<(WebRoomState, Vec<PrefetchHint>), VrcRoomError> {
+        self.add_tracks_with_result(db, room_id, mode, items)
+            .map(|(_, room, hints)| (room, hints))
+    }
+
+    pub(crate) fn add_tracks_with_result(
+        &self,
+        db: &DatabaseManager,
+        room_id: u16,
+        mode: AddMode,
+        items: Vec<QueueTrack>,
+    ) -> Result<(QueueResult, WebRoomState, Vec<PrefetchHint>), VrcRoomError> {
         if items.is_empty() {
             return Err(VrcRoomError::EmptyItems);
         }
@@ -1868,8 +1915,10 @@ impl VrcRoomManager {
             return Err(VrcRoomError::RoomNotFound);
         }
 
-        let (need_current_alloc, force_prefetch) = {
+        let (result, need_current_alloc, force_prefetch) = {
             let room = inner.rooms.get_mut(&room_id).unwrap();
+            let requested = items.len();
+            let mut evicted = 0;
             let avail = MAX_QUEUE_ITEMS.saturating_sub(room.queue.len());
             let mut to_add: Vec<QueueTrack> = if avail == 0 {
                 // If full and user asks play_now or play_next, drop from tail to make room
@@ -1877,8 +1926,8 @@ impl VrcRoomManager {
                     AddMode::Append => Vec::new(),
                     AddMode::PlayNext | AddMode::PlayNow => {
                         let take_n = items.len().min(MAX_QUEUE_ITEMS);
-                        let drop_n = take_n.min(room.queue.len());
-                        let new_len = room.queue.len() - drop_n;
+                        evicted = take_n.min(room.queue.len());
+                        let new_len = room.queue.len() - evicted;
                         room.queue.truncate(new_len);
                         if room.current_index >= room.queue.len() as i32 {
                             room.current_index = (room.queue.len() as i32) - 1;
@@ -1890,8 +1939,9 @@ impl VrcRoomManager {
                 items.into_iter().take(avail).collect()
             };
 
+            let result = QueueResult::new(requested, to_add.len(), evicted);
             if to_add.is_empty() {
-                return Ok((room.to_web_state(now), Vec::new()));
+                return Ok((result, room.to_web_state(now), Vec::new()));
             }
 
             let mut need_cur = false;
@@ -1933,7 +1983,7 @@ impl VrcRoomManager {
             }
 
             room.rev += 1;
-            (need_cur, force_pf)
+            (result, need_cur, force_pf)
         };
 
         let hints = if need_current_alloc {
@@ -1950,7 +2000,7 @@ impl VrcRoomManager {
             room.persist(db, now);
             room.to_web_state(now)
         };
-        Ok((web, hints))
+        Ok((result, web, hints))
     }
 
     pub fn import_tracks(
@@ -1961,6 +2011,18 @@ impl VrcRoomManager {
         replace: bool,
         play_now: bool,
     ) -> Result<(usize, WebRoomState, Vec<PrefetchHint>), VrcRoomError> {
+        self.import_tracks_with_result(db, room_id, items, replace, play_now)
+            .map(|(result, room, hints)| (result.accepted, room, hints))
+    }
+
+    pub(crate) fn import_tracks_with_result(
+        &self,
+        db: &DatabaseManager,
+        room_id: u16,
+        items: Vec<QueueTrack>,
+        replace: bool,
+        play_now: bool,
+    ) -> Result<(QueueResult, WebRoomState, Vec<PrefetchHint>), VrcRoomError> {
         let now = now_unix_secs();
         let mut inner = self.inner.lock().expect("vrc room lock poisoned");
         inner.reap_expired_locked(db, now);
@@ -1968,7 +2030,7 @@ impl VrcRoomManager {
             return Err(VrcRoomError::RoomNotFound);
         }
 
-        let (imported, need_cur_alloc) = {
+        let (result, need_cur_alloc) = {
             let room = inner.rooms.get_mut(&room_id).unwrap();
             if replace {
                 room.queue.clear();
@@ -1989,6 +2051,7 @@ impl VrcRoomManager {
 
             let avail = MAX_QUEUE_ITEMS.saturating_sub(room.queue.len());
             let first_new_idx = room.queue.len();
+            let requested = items.len();
             let mut to_add: Vec<QueueTrack> = items.into_iter().take(avail).collect();
             let count = to_add.len();
             room.queue.append(&mut to_add);
@@ -2002,7 +2065,7 @@ impl VrcRoomManager {
             }
 
             room.rev += 1;
-            (count, need_cur)
+            (QueueResult::new(requested, count, 0), need_cur)
         };
 
         let hints = if need_cur_alloc {
@@ -2019,7 +2082,7 @@ impl VrcRoomManager {
             room.persist(db, now);
             room.to_web_state(now)
         };
-        Ok((imported, web, hints))
+        Ok((result, web, hints))
     }
 
     pub fn remove_track(

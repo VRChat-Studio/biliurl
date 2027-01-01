@@ -7,19 +7,51 @@ use axum::{
 pub const INDEX_HTML: &str = include_str!("../web/templates/index.html");
 pub const LOGIN_HTML: &str = include_str!("../web/templates/login.html");
 
-const CSS_LOGIN: &str = include_str!("../web/static/css/login.css");
-const CSS_MAIN: &str = include_str!("../web/static/css/main.css");
-const JS_APP: &str = include_str!("../web/static/js/app.js");
-const JS_LOGIN: &str = include_str!("../web/static/js/login.js");
+const CSS: &str = "text/css; charset=utf-8";
+const JS: &str = "application/javascript; charset=utf-8";
+
+macro_rules! static_assets {
+    ($($path:literal => $mime:expr),* $(,)?) => {
+        fn lookup(path: &str) -> Option<(&'static str, &'static str)> {
+            match path {
+                $($path => Some((include_str!(concat!("../web/static/", $path)), $mime)),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+static_assets! {
+    "css/login.css" => CSS,
+    "css/main.css" => CSS,
+    "js/app.js" => JS,
+    "js/login.js" => JS,
+    "js/core/event-bus.js" => JS,
+    "js/core/store.js" => JS,
+    "js/core/http.js" => JS,
+    "js/core/boundary.js" => JS,
+    "js/core/poller.js" => JS,
+    "js/core/dom.js" => JS,
+    "js/core/motion.js" => JS,
+    "js/core/overlays.js" => JS,
+    "js/core/storage.js" => JS,
+    "js/api/index.js" => JS,
+    "js/api/contracts.js" => JS,
+    "js/api/rooms.js" => JS,
+    "js/api/queue.js" => JS,
+    "js/api/media.js" => JS,
+    "js/api/auth.js" => JS,
+    "js/api/ncm-account.js" => JS,
+    "js/api/bili-account.js" => JS,
+    "js/sources/registry.js" => JS,
+    "js/sources/ncm.js" => JS,
+    "js/sources/playlist.js" => JS,
+    "js/sources/bilibili.js" => JS,
+}
 
 pub async fn serve_static(Path(path): Path<String>) -> Response {
-    let normalized = path.trim_start_matches('/');
-    let (content, content_type, no_cache) = match normalized {
-        "css/login.css" => (CSS_LOGIN, "text/css; charset=utf-8", true),
-        "css/main.css" => (CSS_MAIN, "text/css; charset=utf-8", true),
-        "js/app.js" => (JS_APP, "application/javascript; charset=utf-8", true),
-        "js/login.js" => (JS_LOGIN, "application/javascript; charset=utf-8", true),
-        _ => return StatusCode::NOT_FOUND.into_response(),
+    let Some((content, content_type)) = lookup(path.trim_start_matches('/')) else {
+        return StatusCode::NOT_FOUND.into_response();
     };
 
     let mut headers = HeaderMap::new();
@@ -27,14 +59,12 @@ pub async fn serve_static(Path(path): Path<String>) -> Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static(content_type),
     );
-    if no_cache {
-        headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-cache, no-store, must-revalidate"),
-        );
-        headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-        headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
-    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+    );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
 
     (StatusCode::OK, headers, content).into_response()
 }

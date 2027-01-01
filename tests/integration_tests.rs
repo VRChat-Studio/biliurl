@@ -1125,6 +1125,60 @@ async fn test_02_removed_endpoints_and_prod_docs_disabled() {
         .contains("no-store"));
 }
 
+#[tokio::test]
+async fn static_frontend_assets_have_module_mime_and_no_store() {
+    let env = TestEnv::new().await;
+    for path in [
+        "css/main.css",
+        "css/login.css",
+        "js/app.js",
+        "js/login.js",
+        "js/core/event-bus.js",
+        "js/core/store.js",
+        "js/core/http.js",
+        "js/core/boundary.js",
+        "js/core/poller.js",
+        "js/core/dom.js",
+        "js/core/motion.js",
+        "js/core/overlays.js",
+        "js/core/storage.js",
+        "js/api/index.js",
+        "js/api/contracts.js",
+        "js/api/rooms.js",
+        "js/api/queue.js",
+        "js/api/media.js",
+        "js/api/auth.js",
+        "js/api/ncm-account.js",
+        "js/api/bili-account.js",
+        "js/sources/registry.js",
+        "js/sources/ncm.js",
+        "js/sources/playlist.js",
+        "js/sources/bilibili.js",
+    ] {
+        let uri = format!("/static/{path}?v=1");
+        let response = env.send(Request::get(uri).body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let mime = if path.ends_with(".css") {
+            "text/css; charset=utf-8"
+        } else {
+            "application/javascript; charset=utf-8"
+        };
+        let headers = response.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], mime, "{path}");
+        assert_eq!(
+            headers[header::CACHE_CONTROL], "no-cache, no-store, must-revalidate",
+            "{path}"
+        );
+        assert_eq!(headers[header::PRAGMA], "no-cache", "{path}");
+        assert_eq!(headers[header::EXPIRES], "0", "{path}");
+        assert!(!resp_bytes(response).await.is_empty(), "{path}");
+    }
+    for path in ["/static/js/core/missing.js", "/static/templates/index.html"] {
+        let response = env.send(Request::get(path).body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
 // ==================== Test 03: Auth Session Lifecycle & Anti-Pass-the-Hash ====================
 #[tokio::test]
 async fn test_03_auth_session_lifecycle_and_no_pass_the_hash() {
@@ -2493,6 +2547,123 @@ async fn test_17_persistent_username_queue_and_restart_recovery() {
     assert_eq!(st_bind, StatusCode::OK);
     assert_eq!(bound["room"]["username"], json!("alice"));
     assert_eq!(bound["room"]["queue"].as_array().unwrap().len(), 2);
+}
+
+async fn queue_post(env: &TestEnv, path: &str, body: Value) -> Value {
+    let (status, data) = api_post_json(env, "", path, body).await;
+    assert_eq!(status, StatusCode::OK, "{path}: {data}");
+    assert_eq!(data["ok"], true);
+    data
+}
+
+fn assert_queue_result(data: &Value, requested: usize, accepted: usize, evicted: usize, outcome: &str) {
+    assert_eq!(
+        data["queue_result"],
+        json!({
+            "limit": 500, "requested": requested, "accepted": accepted,
+            "skipped": requested - accepted, "evicted": evicted, "outcome": outcome,
+        })
+    );
+    if data.get("imported").is_some() {
+        assert_eq!(data["imported"], accepted);
+    } else {
+        assert_eq!(data["added"]["count"], accepted);
+    }
+}
+
+#[tokio::test]
+async fn queue_capacity_reports_actual_writes_and_preserves_playback() {
+    let env = TestEnv::new().await;
+    let created = queue_post(&env, "/api/vrc/rooms", json!({})).await;
+    let code = created["room"]["room_code"].as_str().unwrap();
+    let base = format!("/api/vrc/rooms/{code}/queue");
+    let add = format!("{base}/add");
+    let playlist = format!("{base}/import_playlist");
+    let tracks: Vec<_> = (1..=499)
+        .map(|id| json!({"song_id": id, "title": format!("Track {id}")}))
+        .collect();
+    let initial = queue_post(&env, &add, json!({"items": tracks})).await;
+    assert_queue_result(&initial, 499, 499, 0, "added");
+
+    let batch = json!({"items": [
+        {"song_id": 500, "title": "Last", "artist": "A"},
+        {"song_id": 501, "title": "Skipped"}
+    ]});
+    let partial = queue_post(&env, &add, batch.clone()).await;
+    assert_queue_result(&partial, 2, 1, 0, "partial");
+    assert_eq!(partial["room"]["queue"][499]["song_id"], 500);
+    assert_eq!(partial["added"]["artist"], "A");
+    let full = queue_post(&env, &add, batch).await;
+    assert_queue_result(&full, 2, 0, 0, "queue_full");
+    assert_eq!(full["added"]["title"], "Last");
+    assert_eq!(full["room"]["rev"], partial["room"]["rev"]);
+    assert_eq!(full["room"]["queue"], partial["room"]["queue"]);
+
+    let blocked = queue_post(&env, &playlist, json!({"playlist_id":"777"})).await;
+    assert_queue_result(&blocked, 1, 0, 0, "queue_full");
+    assert_eq!(blocked["room"]["queue"], full["room"]["queue"]);
+    assert_eq!(blocked["room"]["rev"], full["room"]["rev"].as_u64().unwrap() + 1);
+
+    let next = queue_post(&env, &add, json!({
+        "mode":"play_next", "items":[{"song_id":501,"title":"Next"}]
+    })).await;
+    assert_queue_result(&next, 1, 1, 1, "evicted");
+    assert_eq!(next["room"]["current_index"], 0);
+    assert_eq!(next["room"]["audio_slot"], full["room"]["audio_slot"]);
+    assert_eq!(next["room"]["prefetch_index"], 1);
+    assert_eq!(next["room"]["queue"][1]["song_id"], 501);
+    assert_eq!(next["room"]["queue"][499]["song_id"], 499);
+
+    let now = queue_post(&env, &add, json!({
+        "mode":"play_now", "items":[{"song_id":502,"title":"Now"},{"song_id":503,"title":"Then"}]
+    })).await;
+    assert_queue_result(&now, 2, 2, 2, "evicted");
+    assert_eq!(now["room"]["queue"].as_array().unwrap().len(), 500);
+    assert_eq!(now["room"]["current_index"], 1);
+    assert_ne!(now["room"]["audio_slot"], next["room"]["audio_slot"]);
+    assert_eq!(now["room"]["queue"][1]["song_id"], 502);
+    assert_eq!(now["room"]["queue"][2]["song_id"], 503);
+
+    // Existing policy clamps the current index when truncation removes the tail.
+    queue_post(&env, &format!("{base}/jump"), json!({"index":499})).await;
+    let tail = queue_post(&env, &add, json!({
+        "mode":"play_next", "items":[{"song_id":504,"title":"Tail"}]
+    })).await;
+    assert_queue_result(&tail, 1, 1, 1, "evicted");
+    assert_eq!(tail["room"]["current_index"], 498);
+    assert_eq!(tail["room"]["queue"][499]["song_id"], 504);
+    let replaced = queue_post(&env, &playlist, json!({
+        "playlist_id":"777", "replace":true, "play_now":true
+    })).await;
+    assert_queue_result(&replaced, 1, 1, 0, "added");
+    assert_eq!(replaced["room"]["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(replaced["room"]["current_index"], 0);
+}
+
+#[tokio::test]
+async fn queue_idle_insertion_keeps_existing_restart_policy() {
+    let env = TestEnv::new().await;
+    for mode in ["play_next", "play_now"] {
+        let created = queue_post(&env, "/api/vrc/rooms", json!({})).await;
+        let code = created["room"]["room_code"].as_str().unwrap();
+        let base = format!("/api/vrc/rooms/{code}/queue");
+        let add = format!("{base}/add");
+        queue_post(&env, &add, json!({"items":[
+            {"song_id":1,"title":"A"}, {"song_id":2,"title":"B"}
+        ]})).await;
+        queue_post(&env, &format!("{base}/control"), json!({"action":"set_mode","play_mode":0})).await;
+        queue_post(&env, &format!("{base}/jump"), json!({"index":1})).await;
+        let idle = queue_post(&env, &format!("{base}/remove"), json!({"index":1})).await;
+        assert_eq!(idle["room"]["current_index"], -1);
+        assert_eq!(idle["room"]["queue"].as_array().unwrap().len(), 1);
+        let restarted = queue_post(&env, &add, json!({
+            "mode":mode, "items":[{"song_id":3,"title":"Restart"}]
+        })).await;
+        assert_queue_result(&restarted, 1, 1, 0, "added");
+        assert_eq!(restarted["room"]["current_index"], 0);
+        assert_eq!(restarted["room"]["queue"].as_array().unwrap().len(), 1);
+        assert_eq!(restarted["room"]["queue"][0]["song_id"], 3);
+    }
 }
 
 // ==================== Test 18: Queue CRUD (append/enrich, play_next, play_now, move, jump, remove, import_playlist) ====================

@@ -5185,28 +5185,25 @@ async fn api_vrc_queue_add(
         return map_vrc_api_error(VrcRoomError::EmptyItems);
     }
 
-    let added_count = tracks.len();
-    let added_summary = tracks.first().map(|t| {
-        json!({
-            "source": t.source,
-            "song_id": t.song_id,
-            "mv_id": t.mv_id,
-            "bvid": t.bvid,
-            "bili_page": t.bili_page,
-            "title": t.title,
-            "artist": t.artist,
-            "count": added_count,
-        })
-    });
-
-    match state.vrc_rooms.add_tracks(&state.db, room_id, mode, tracks) {
-        Ok((room, hints)) => {
+    let first = tracks.first().cloned();
+    match state.vrc_rooms.add_tracks_with_result(&state.db, room_id, mode, tracks) {
+        Ok((result, room, hints)) => {
+            let added_summary = first.map(|t| json!({
+                "source": t.source,
+                "song_id": t.song_id,
+                "mv_id": t.mv_id,
+                "bvid": t.bvid,
+                "bili_page": t.bili_page,
+                "title": t.title,
+                "artist": t.artist,
+                "count": result.accepted,
+            }));
             if !hints.is_empty() {
                 spawn_prefetch_warmup(state.clone(), hints);
             }
             json_resp(
                 StatusCode::OK,
-                json!({"ok": true, "added": added_summary, "room": room}),
+                json!({"ok": true, "added": added_summary, "room": room, "queue_result": result}),
             )
         }
         Err(e) => map_vrc_api_error(e),
@@ -5291,20 +5288,20 @@ async fn api_vrc_queue_import_playlist(
         })
         .unwrap_or_default();
 
-    match state.vrc_rooms.import_tracks(
+    match state.vrc_rooms.import_tracks_with_result(
         &state.db,
         room_id,
         tracks,
         body.replace,
         body.play_now,
     ) {
-        Ok((imported, room, hints)) => {
+        Ok((result, room, hints)) => {
             if !hints.is_empty() {
                 spawn_prefetch_warmup(state.clone(), hints);
             }
             json_resp(
                 StatusCode::OK,
-                json!({"ok": true, "imported": imported, "room": room}),
+                json!({"ok": true, "imported": result.accepted, "room": room, "queue_result": result}),
             )
         }
         Err(e) => map_vrc_api_error(e),
