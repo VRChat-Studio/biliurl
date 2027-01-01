@@ -4,7 +4,8 @@ export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => 
 export function safeImageUrl(value, size = '') {
     if (typeof value !== 'string' || !value.trim()) return '';
     try {
-        const url = new URL(value.trim(), globalThis.location?.origin ?? 'https://localhost');
+        const origin = globalThis.location?.origin;
+        const url = new URL(value.trim(), origin && origin !== 'null' ? origin : 'https://localhost');
         if (!['http:', 'https:'].includes(url.protocol)) return '';
         if (/(^|\.)hdslb\.com$/i.test(url.hostname)) url.protocol = 'https:';
         url.search = '';

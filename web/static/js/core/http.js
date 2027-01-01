@@ -11,9 +11,14 @@ export class ApiError extends Error {
     }
 }
 
+function defaultBaseUrl() {
+    const origin = globalThis.location?.origin;
+    return origin && origin !== 'null' ? origin : 'http://localhost';
+}
+
 /** transport(Request, {signal}) => Promise<Response>. Only same-origin requests are allowed. */
 export function createHttp({
-    transport = request => fetch(request), baseUrl = globalThis.location?.origin ?? 'http://localhost',
+    transport = request => fetch(request), baseUrl = defaultBaseUrl(),
     timeoutMs = 15000, onSessionExpired
 } = {}) {
     let generation = 0;
