@@ -1159,6 +1159,7 @@ async fn static_frontend_assets_have_module_mime_and_no_store() {
         "icons/sprite.svg",
         "js/app.js",
         "js/md3e-app.js",
+        "js/vendor/material-web.js",
         "js/login.js",
         "js/core/event-bus.js",
         "js/core/store.js",

@@ -35,6 +35,7 @@ static_assets! {
     "icons/sprite.svg" => SVG,
     "js/app.js" => JS,
     "js/md3e-app.js" => JS,
+    "js/vendor/material-web.js" => JS,
     "js/login.js" => JS,
     "js/core/event-bus.js" => JS,
     "js/core/store.js" => JS,
