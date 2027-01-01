@@ -107,6 +107,13 @@ md-filled-button.button--danger {
     --md-sys-color-primary: var(--md-sys-color-error);
     --md-sys-color-on-primary: var(--md-sys-color-on-error);
 }
+/* Keep the host transparent without clipping the expanded touch target or focus ring. */
+md-icon-button, md-filled-icon-button, md-filled-tonal-icon-button {
+    background: transparent;
+    border: 0;
+    border-radius: 50%;
+    box-shadow: none;
+}
 md-filled-icon-button:is(.playback-controls__primary, .collection-hero__play, .track-card__play) {
     flex: none;
     inline-size: var(--play-size);
@@ -133,6 +140,7 @@ md-filled-icon-button.playback-controls__primary {
     --md-filled-icon-button-container-shape-start-end: var(--playback-radius);
     --md-filled-icon-button-container-shape-end-start: var(--playback-radius);
     --md-filled-icon-button-container-shape-end-end: var(--playback-radius);
+    border-radius: var(--playback-radius);
     transition: --playback-radius var(--duration-panel) var(--ease-expressive);
 }
 md-filled-icon-button.playback-controls__primary.is-playing { --md-filled-icon-button-container-shape: 14px; }

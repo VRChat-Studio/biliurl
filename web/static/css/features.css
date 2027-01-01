@@ -243,7 +243,6 @@
     position: absolute;
     inset-inline-end: 8px;
     --icon-size: 20px;
-    box-shadow: var(--shadow-thumb);
 }
 .track-card__add {
     inset-block-start: 8px;
