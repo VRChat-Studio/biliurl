@@ -1166,6 +1166,7 @@ async fn static_frontend_assets_have_module_mime_and_no_store() {
         "js/core/boundary.js",
         "js/core/poller.js",
         "js/core/dom.js",
+        "js/core/monet.js",
         "js/core/motion.js",
         "js/core/overlays.js",
         "js/core/storage.js",

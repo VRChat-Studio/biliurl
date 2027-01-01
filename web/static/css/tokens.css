@@ -1,6 +1,13 @@
 /* Iris, mint and tonal surfaces. An explicit theme always wins over the OS. */
+@property --monet-glow-1 { syntax: '<color>'; inherits: true; initial-value: rgba(142, 108, 255, .26); }
+@property --monet-glow-2 { syntax: '<color>'; inherits: true; initial-value: rgba(76, 130, 255, .20); }
+@property --monet-glow-3 { syntax: '<color>'; inherits: true; initial-value: rgba(208, 188, 255, .16); }
+
 :root {
     color-scheme: light;
+    --monet-glow-1: rgba(142, 108, 255, .24);
+    --monet-glow-2: rgba(76, 130, 255, .18);
+    --monet-glow-3: rgba(208, 188, 255, .16);
     --md-ref-palette-error40: #AF1D35;
     --md-ref-palette-error100: #FFFFFF;
 
