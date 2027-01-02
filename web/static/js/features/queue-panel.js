@@ -18,6 +18,7 @@ function badges(t, state) {
     return `<span class="badge" data-kind="source" data-source="${src === 'bili' || src === 'ncm_mv' ? src : 'ncm'}">${label}</span>`
         + (src === 'bili' && t.bili_page > 1 ? `<span class="badge" data-kind="page">P${Number(t.bili_page)}</span>` : '')
         + (state === 'playing' ? `<span class="badge" data-kind="playing">${eqBars}播放中</span>`
+            : state === 'paused' ? '<span class="badge" data-kind="paused">已暂停</span>'
             : state === 'prefetch' ? '<span class="badge" data-kind="prefetch">预加载</span>' : '');
 }
 
@@ -69,7 +70,7 @@ export function createFeature(ctx) {
     const find = q => root.querySelector(q);
     const reduce = () => reducedMotion() || store.get('shell').reducedMotion;
     const visible = () => store.get('shell').activeSection === 'queue';
-    let scroll, list, previous, hint, pending, wasPlaying;
+    let scroll, list, previous, hint, pending, previousPlayback;
     let serial = 0, rows = [];
     const allocate = item => ({ id: identity(item), key: 'item-' + ++serial });
 
@@ -104,7 +105,7 @@ export function createFeature(ctx) {
         return el;
     }
 
-    function patch(room, animate, playing) {
+    function patch(room, animate, playback) {
         pending?.cancel();
         pending = undefined;
         const display = project(rows, room);
@@ -115,14 +116,17 @@ export function createFeature(ctx) {
             const motion = animate && !reduce() && visible();
             const update = (node, { item, key, index }, position) => {
                 const track = index === room.current_index ? 'playing' : index === room.prefetch_index ? 'prefetch' : 'normal';
-                const active = track === 'playing' && playing;
+                const badge = track === 'playing' ? playback : track;
+                const playing = badge === 'playing';
+                const paused = badge === 'paused';
                 const fresh = !node.dataset.key;
-                const changed = node.dataset.track !== track || node.dataset.playing !== String(active);
+                const changed = node.dataset.track !== track || node.dataset.playing !== String(playing) ||
+                    node.dataset.paused !== String(paused);
                 if (motion && fresh) node.dataset.motion = 'entering';
                 else if (motion && node.dataset.position !== String(position)) node.dataset.motion = 'moving';
                 else delete node.dataset.motion;
                 node.inert = false;
-                Object.assign(node.dataset, { key, index, position, track, playing: active,
+                Object.assign(node.dataset, { key, index, position, track, playing, paused,
                     source: source(item), media: source(item) === 'ncm' ? 'audio' : 'video' });
                 node.setAttribute('aria-current', String(track === 'playing'));
                 const jump = node.firstElementChild;
@@ -132,7 +136,7 @@ export function createFeature(ctx) {
                 jump.setAttribute('aria-label', '跳播 ' + title(item));
                 body.children[0].textContent = body.children[0].title = title(item);
                 body.children[1].textContent = [item.artist, duration(item.duration_ms)].filter(Boolean).join(' · ');
-                if (fresh || changed) body.children[2].innerHTML = badges(item, active || track === 'prefetch' ? track : 'normal');
+                if (fresh || changed) body.children[2].innerHTML = badges(item, badge);
             };
             const diff = () => patchKeyedList(list, display, { key: r => r.key, create, update });
             if (motion) return flip(list, diff, { duration: 380, signal });
@@ -164,7 +168,8 @@ export function createFeature(ctx) {
     function render() {
         const state = store.get('room');
         const room = state.snapshot;
-        const playing = state.status === 'active' && state.sync === 'synced' && state.connection === 'connected';
+        const synced = state.status === 'active' && state.sync === 'synced' && state.connection === 'connected';
+        const playback = Boolean(room?.is_paused) ? 'paused' : synced ? 'playing' : 'normal';
         const same = previous && room && previous.session_id === room.session_id && previous.room_id === room.room_id;
         const unchanged = same && previous.rev === room.rev && previous.current_index === room.current_index &&
             previous.prefetch_index === room.prefetch_index && previous.play_mode === room.play_mode &&
@@ -172,8 +177,8 @@ export function createFeature(ctx) {
         const edit = same && hint?.after === room && hint.before.rev === previous.rev ? hint : null;
         hint = null;
         previous = room;
-        if (unchanged && wasPlaying === playing) return;
-        wasPlaying = playing;
+        if (unchanged && previousPlayback === playback) return;
+        previousPlayback = playback;
         if (!unchanged) rows = room ? reconcile(same ? rows : [], room, edit, allocate) : [];
         const queue = find('.queue');
         const full = rows.length >= 500;
@@ -189,7 +194,7 @@ export function createFeature(ctx) {
         show(find('[data-queue-empty]'), !rows.length);
         show(list, !!rows.length);
         if (!same) scroll.scrollTop = 0;
-        return patch(room, same && rows.length && visible() && !reduce(), playing);
+        return patch(room, !unchanged && same && rows.length && visible() && !reduce(), playback);
     }
 
     async function click(event) {

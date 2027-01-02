@@ -70,6 +70,8 @@ export function createQueueCommands({ api, store, bus, roomSession, overlays, so
     }
 
     function notifyResult(data, cmd, autoCreated, signal) {
+        // The player bar and queue reflect the confirmed playback state directly.
+        if (['pause', 'play', 'toggle_pause'].includes(cmd.kind)) return;
         const { room, feedback } = data;
         if (feedback) {
             const prefix = autoCreated ? '已自动申请房间 ' : '房间 ';

@@ -232,7 +232,7 @@ function monetCandidates(room, song, displayUrl) {
     return list;
 }
 
-function bindPlayer({ app, bar, store, api, overlays, queueCommands, signal, listen }) {
+function bindPlayer({ app, bar, store, api, queueCommands, signal, listen }) {
     const doc = bar.ownerDocument || document;
     const monet = createMonetController({ doc, signal });
     const img = bar.querySelector('.player-bar__cover img');
@@ -241,32 +241,29 @@ function bindPlayer({ app, bar, store, api, overlays, queueCommands, signal, lis
     const statusField = bar.querySelector('.player-bar__status');
     const sourceBadge = bar.querySelector('[data-kind="source"]');
     const toggle = bar.querySelector(action('panel-queue'));
-    let paused = false;
-    let activeTrackKey = '';
-    let pauseHintShown = false;
-    let latestRoomState = store.get('room');
+    let primaryPending = false;
 
-    function togglePrimary() {
-        const room = store.get('room').snapshot;
-        if (!room || !room.queue.length) return;
-        if (room.current_index < 0) {
-            paused = false;
-            return queueCommands.jump(0, { signal });
-        }
-        paused = !paused;
-        render(latestRoomState);
-        if (paused && !pauseHintShown) {
-            pauseHintShown = true;
-            overlays?.toast?.show('已切换为暂停态（VRChat 远程暂停协议暂未接入后端）', 'info', { signal, duration: 3600 });
+    async function togglePrimary(event) {
+        if (primaryPending || signal.aborted) return;
+        const { status, snapshot: room } = store.get('room');
+        if (status !== 'active' || !room?.queue.length) return;
+        const command = room.current_index < 0 || room.is_paused ? 'play' : 'pause';
+        primaryPending = true;
+        try {
+            event.currentTarget.disabled = true;
+            await queueCommands.control(command, { signal });
+        } finally {
+            primaryPending = false;
+            if (!signal.aborted) render(store.get('room'));
         }
     }
 
     const commands = {
-        'player-prev': () => { paused = false; return queueCommands.control('prev', { signal }); },
-        'player-next': () => { paused = false; return queueCommands.control('next', { signal }); },
+        'player-prev': () => queueCommands.control('prev', { signal }),
+        'player-next': () => queueCommands.control('next', { signal }),
         'player-shuffle': () => queueCommands.control('shuffle', { signal }),
         'player-mode': () => queueCommands.cyclePlayMode({ signal }),
-        'player-clear': () => { paused = false; return queueCommands.clearQueue({ signal }); },
+        'player-clear': () => queueCommands.clearQueue({ signal }),
         'player-primary': togglePrimary
     };
     const buttons = bar.querySelectorAll('[data-shell-action^="player-"]');
@@ -274,26 +271,22 @@ function bindPlayer({ app, bar, store, api, overlays, queueCommands, signal, lis
     listen(img, 'error', () => { img.hidden = true; });
 
     function render(roomState) {
-        latestRoomState = roomState;
         const { status, snapshot: room, sync, connection } = roomState;
         const active = status === 'active' && !!room;
         const count = room?.queue.length ?? 0;
         const song = room?.queue[room.current_index];
         const src = song?.source || (song?.bvid ? 'bili' : 'ncm');
-        const trackKey = song ? [room.room_code, room.current_index, src, song.song_id || song.bvid || ''].join(':') : '';
-        if (trackKey !== activeTrackKey) {
-            activeTrackKey = trackKey;
-            paused = false;
-        }
+        const paused = !!song && Boolean(room?.is_paused);
+        const activePlaying = !!song && !paused;
         const title = song ? song.title || song.bvid || '歌曲 ' + song.song_id :
             !room ? '尚未创建房间' : count ? '暂无播放' : '队列为空';
         const meta = song ? song.artist || '' :
             count ? '选择队列中的曲目开始播放' : '搜索歌曲或粘贴链接点歌';
-        const playing = active && !!song && !paused && connection === 'connected' && sync === 'synced';
+        const playing = active && activePlaying && connection === 'connected' && sync === 'synced';
         const seconds = Math.floor(song?.duration_ms / 1000);
         const duration = seconds > 0 ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
-        const baseDetail = sync === 'synced' ? (connection === 'connected' ? 'VRChat 已同步' : connections[connection]) : syncLabels[sync];
-        const detail = paused && song ? '已暂停' : baseDetail;
+        const syncDetail = paused ? '已暂停' : 'VRChat 已同步';
+        const detail = sync === 'synced' ? (connection === 'connected' ? syncDetail : connections[connection]) : syncLabels[sync];
         const position = song ? '第 ' + (room.current_index + 1) + ' / ' + count + ' 首' : count ? '共 ' + count + ' 首' : title;
         const line = room ? [position, duration, detail].filter(Boolean).join(' · ') :
             status === 'restoring' ? '正在恢复房间' : status === 'expired' ? '房间已过期' : title;
@@ -320,13 +313,14 @@ function bindPlayer({ app, bar, store, api, overlays, queueCommands, signal, lis
         sourceBadge.dataset.source = src;
         sourceBadge.textContent = src === 'bili' ? 'B站' : src === 'ncm_mv' ? '网易云 MV' : '网易云';
         bar.dataset.playing = String(playing);
-        bar.dataset.paused = String(paused && !!song);
-        if (app) app.dataset.paused = String(paused && !!song);
+        bar.dataset.paused = String(paused);
+        if (app) app.dataset.paused = String(paused);
         bar.querySelector('[data-player-count]').textContent = count;
         toggle.setAttribute('aria-label', '同步队列（' + count + '）');
         for (const button of buttons) {
             const name = button.dataset.shellAction;
-            button.disabled = !active || (name !== 'player-mode' && count === 0) || (name === 'player-shuffle' && count < 2);
+            button.disabled = !active || (name !== 'player-mode' && count === 0) ||
+                (name === 'player-shuffle' && count < 2) || (name === 'player-primary' && primaryPending);
             if (name === 'player-mode') {
                 const index = String(room?.play_mode ?? 1);
                 const [icon, text] = modes[index];
@@ -338,10 +332,9 @@ function bindPlayer({ app, bar, store, api, overlays, queueCommands, signal, lis
                     button.setAttribute('aria-label', button.title);
                 }
             } else if (name === 'player-primary') {
-                const activePlaying = !!song && !paused;
                 button.classList.toggle('is-playing', activePlaying);
-                button.setAttribute('aria-pressed', String(paused && !!song));
-                button.title = activePlaying ? '暂停' : paused && song ? '继续播放' : '播放';
+                button.setAttribute('aria-pressed', String(paused));
+                button.title = activePlaying ? '暂停' : paused ? '继续播放' : '播放';
                 button.setAttribute('aria-label', button.title);
                 button.querySelector('use').setAttribute('href', activePlaying ? '#i-pause' : '#i-play');
             }
@@ -504,7 +497,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
             }
         }, { signal, immediate: true });
         search = bindSearch({ form, store, bus, sourceRegistry, signal, reveal: revealSearch, listen });
-        bindPlayer({ app, bar, store, api, overlays, queueCommands, signal, listen });
+        bindPlayer({ app, bar, store, api, queueCommands, signal, listen });
         for (const button of modeButtons) listen(button, 'click', () => {
             if (button.dataset.mode === 'room') {
                 jumpToSection('discover');

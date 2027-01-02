@@ -3,6 +3,7 @@ import { expect, integer, required, roomPath, roomResponse, send } from './contr
 
 const modes = ['append', 'play_next', 'play_now'];
 const sources = ['ncm', 'ncm_mv', 'bili'];
+const controls = ['prev', 'next', 'pause', 'play', 'toggle_pause', 'mode', 'set_mode', 'shuffle', 'clear'];
 
 function validateItem(item) {
     const source = item.source ?? (item.bvid ? 'bili' : 'ncm');
@@ -73,7 +74,7 @@ export function createQueueApi(http) {
         jump: (id, index, options) => command(id, 'jump', { index: integer(index) }, options),
         move: (id, from, to, options) => command(id, 'move', { from: integer(from), to: integer(to) }, options),
         control(id, { action, play_mode }, options) {
-            if (!['prev', 'next', 'mode', 'set_mode', 'shuffle', 'clear'].includes(action)) throw new TypeError('Invalid action');
+            if (!controls.includes(action)) throw new TypeError('Invalid action');
             if (action === 'set_mode') integer(play_mode, 0, 3);
             return command(id, 'control', { action, play_mode }, options);
         }
