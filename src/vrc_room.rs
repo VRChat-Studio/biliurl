@@ -196,6 +196,8 @@ pub enum VrcAction {
     ///   6..=11  => +1..=+6
     ///   12..=17 => -1..=-6
     JumpRel(i8),
+    Pause,
+    Play,
 }
 
 impl VrcAction {
@@ -209,6 +211,8 @@ impl VrcAction {
             5 => Some(Self::Clear),
             6..=11 => Some(Self::JumpRel((v - 5) as i8)),
             12..=17 => Some(Self::JumpRel(-((v - 11) as i8))),
+            18 => Some(Self::Pause),
+            19 => Some(Self::Play),
             _ => None,
         }
     }
@@ -259,6 +263,7 @@ pub struct WebRoomState {
     pub rev: u64,
     pub play_mode: u8,
     pub current_index: i32,
+    pub is_paused: bool,
     pub current_media_type: String,
     pub audio_slot: i32,
     pub cover_slot: i32,
@@ -286,6 +291,7 @@ pub struct VrcRoomSnapshot {
     pub rev: u64,
     pub play_mode: u8,
     pub current_index: i32,
+    pub is_paused: bool,
     pub current_source: String,
     pub current_bvid: String,
     pub current_bili_cid: i64,
@@ -326,6 +332,7 @@ struct VrcRoom {
     claim_open_until: f64,
     play_mode: u8,
     current_index: i32,
+    is_paused: bool,
     rev: u64,
     created_at: f64,
     last_heartbeat: f64,
@@ -344,6 +351,20 @@ struct VrcRoom {
 }
 
 impl VrcRoom {
+    /// Start or stop a track. Reordering the same track only adjusts current_index.
+    fn set_current_track(&mut self, index: i32) {
+        self.current_index = index;
+        self.is_paused = false;
+    }
+
+    fn bump_rev_preserving_end_guard(&mut self) {
+        let just_ended = self.last_end_rev == Some(self.rev);
+        self.rev += 1;
+        if just_ended {
+            self.last_end_rev = Some(self.rev);
+        }
+    }
+
     fn room_code(&self) -> String {
         format!("{:04}", self.room_id)
     }
@@ -401,6 +422,7 @@ impl VrcRoom {
             rev: self.rev,
             play_mode: self.play_mode,
             current_index: self.current_index,
+            is_paused: self.is_paused,
             current_media_type,
             audio_slot: self.audio_slot,
             cover_slot: self.cover_slot,
@@ -484,6 +506,7 @@ impl VrcRoom {
             rev: self.rev,
             play_mode: self.play_mode,
             current_index: self.current_index,
+            is_paused: self.is_paused,
             current_source,
             current_bvid,
             current_bili_cid,
@@ -556,6 +579,7 @@ impl VrcRoom {
             claim_open_until: self.claim_open_until,
             play_mode: self.play_mode,
             current_index: self.current_index,
+            is_paused: self.is_paused,
             rev: self.rev,
             created_at: self.created_at,
             last_heartbeat: self.last_heartbeat,
@@ -776,12 +800,7 @@ impl VrcRoomInner {
         }
 
         room.audio_level = audio_level.to_owned();
-        // Changing quality must preserve the duplicate-end guard for the same song.
-        let just_ended = room.last_end_rev == Some(room.rev);
-        room.rev += 1;
-        if just_ended {
-            room.last_end_rev = Some(room.rev);
-        }
+        room.bump_rev_preserving_end_guard();
 
         // Rebuild both streams without drawing a new shuffle target.
         let hints = if room.current_index >= 0 {
@@ -1113,6 +1132,24 @@ impl VrcRoomInner {
         let mut hints = Vec::new();
 
         match action {
+            VrcAction::Pause | VrcAction::Play => {
+                let room = self.rooms.get_mut(&room_id).unwrap();
+                let pause = action == VrcAction::Pause;
+                if !pause && room.current_index < 0 && !room.queue.is_empty() {
+                    room.set_current_track(0);
+                    room.rev += 1;
+                    hints = self.assign_current_and_prefetch(room_id, now, None);
+                } else if room.current_index >= 0 && room.is_paused != pause {
+                    room.is_paused = pause;
+                    room.bump_rev_preserving_end_guard();
+                } else {
+                    if from_vrc {
+                        db.update_vrc_room_heartbeat(room_id, now);
+                    }
+                    return Ok(hints);
+                }
+                self.rooms[&room_id].persist(db, now);
+            }
             VrcAction::End => {
                 // 4-second idempotency guard
                 let is_dup = {
@@ -1148,7 +1185,7 @@ impl VrcRoomInner {
                         if room.cover_slot >= 0 {
                             room.prev_cover_slot = room.cover_slot;
                         }
-                        room.current_index = room.prefetch_index;
+                        room.set_current_track(room.prefetch_index);
                         room.audio_slot = room.prefetch_audio_slot;
                         room.cover_slot = room.prefetch_cover_slot;
                         room.prefetch_index = -1;
@@ -1204,7 +1241,7 @@ impl VrcRoomInner {
 
                 {
                     let room = self.rooms.get_mut(&room_id).unwrap();
-                    room.current_index = next_idx;
+                    room.set_current_track(next_idx);
                     room.rev += 1;
                     room.last_end_rev = Some(room.rev);
                     room.last_end_at = now;
@@ -1245,7 +1282,7 @@ impl VrcRoomInner {
                         if room.cover_slot >= 0 {
                             room.prev_cover_slot = room.cover_slot;
                         }
-                        room.current_index = room.prefetch_index;
+                        room.set_current_track(room.prefetch_index);
                         room.audio_slot = room.prefetch_audio_slot;
                         room.cover_slot = room.prefetch_cover_slot;
                         room.prefetch_index = -1;
@@ -1278,7 +1315,7 @@ impl VrcRoomInner {
 
                 {
                     let room = self.rooms.get_mut(&room_id).unwrap();
-                    room.current_index = next_idx;
+                    room.set_current_track(next_idx);
                     room.rev += 1;
                 }
                 hints = self.assign_current_and_prefetch(room_id, now, None);
@@ -1305,7 +1342,7 @@ impl VrcRoomInner {
                 };
                 {
                     let room = self.rooms.get_mut(&room_id).unwrap();
-                    room.current_index = prev_idx;
+                    room.set_current_track(prev_idx);
                     room.rev += 1;
                 }
                 hints = self.assign_current_and_prefetch(room_id, now, None);
@@ -1370,7 +1407,7 @@ impl VrcRoomInner {
                     if room.cover_slot >= 0 {
                         room.prev_cover_slot = room.cover_slot;
                     }
-                    room.current_index = -1;
+                    room.set_current_track(-1);
                     room.audio_slot = -1;
                     room.cover_slot = -1;
                     room.prefetch_index = -1;
@@ -1422,7 +1459,7 @@ impl VrcRoomInner {
                         if room.cover_slot >= 0 {
                             room.prev_cover_slot = room.cover_slot;
                         }
-                        room.current_index = room.prefetch_index;
+                        room.set_current_track(room.prefetch_index);
                         room.audio_slot = room.prefetch_audio_slot;
                         room.cover_slot = room.prefetch_cover_slot;
                         room.prefetch_index = -1;
@@ -1442,7 +1479,7 @@ impl VrcRoomInner {
 
                 {
                     let room = self.rooms.get_mut(&room_id).unwrap();
-                    room.current_index = target_idx as i32;
+                    room.set_current_track(target_idx as i32);
                     room.rev += 1;
                 }
                 hints = self.assign_current_and_prefetch(room_id, now, None);
@@ -1589,6 +1626,7 @@ impl VrcRoomManager {
                 claim_open_until: p.claim_open_until,
                 play_mode: play_mode.min(3),
                 current_index: clamped_index,
+                is_paused: clamped_index >= 0 && p.is_paused,
                 rev: rev.max(1),
                 created_at: p.created_at,
                 last_heartbeat: p.last_heartbeat,
@@ -1724,6 +1762,7 @@ impl VrcRoomManager {
             claim_open_until: now + CLAIM_WINDOW_SECS,
             play_mode,
             current_index,
+            is_paused: false,
             rev,
             created_at: now,
             last_heartbeat: 0.0,
@@ -1890,7 +1929,7 @@ impl VrcRoomManager {
                     };
                     room.queue = loaded;
                     room.play_mode = uq.play_mode.min(3);
-                    room.current_index = ci;
+                    room.set_current_track(ci);
                     changed_current = true;
                 }
             }
@@ -1959,7 +1998,7 @@ impl VrcRoomManager {
                         let new_len = room.queue.len() - evicted;
                         room.queue.truncate(new_len);
                         if room.current_index >= room.queue.len() as i32 {
-                            room.current_index = (room.queue.len() as i32) - 1;
+                            room.set_current_track(room.queue.len() as i32 - 1);
                             need_cur = true; // The active slots still point to the evicted track.
                         }
                         items.into_iter().take(take_n).collect()
@@ -1981,14 +2020,14 @@ impl VrcRoomManager {
                     let was_idle = room.current_index < 0 || room.queue.is_empty();
                     room.queue.append(&mut to_add);
                     if was_idle && !room.queue.is_empty() {
-                        room.current_index = 0;
+                        room.set_current_track(0);
                         need_cur = true;
                     }
                 }
                 AddMode::PlayNext => {
                     if room.queue.is_empty() || room.current_index < 0 {
                         room.queue = to_add;
-                        room.current_index = 0;
+                        room.set_current_track(0);
                         need_cur = true;
                     } else {
                         let insert_pos = ((room.current_index as usize) + 1).min(room.queue.len());
@@ -2001,11 +2040,11 @@ impl VrcRoomManager {
                 AddMode::PlayNow => {
                     if room.queue.is_empty() || room.current_index < 0 {
                         room.queue = to_add;
-                        room.current_index = 0;
+                        room.set_current_track(0);
                     } else {
                         let insert_pos = ((room.current_index as usize) + 1).min(room.queue.len());
                         room.queue.splice(insert_pos..insert_pos, to_add);
-                        room.current_index = insert_pos as i32;
+                        room.set_current_track(insert_pos as i32);
                     }
                     need_cur = true;
                 }
@@ -2081,7 +2120,7 @@ impl VrcRoomManager {
                 if room.cover_slot >= 0 {
                     room.prev_cover_slot = room.cover_slot;
                 }
-                room.current_index = -1;
+                room.set_current_track(-1);
                 room.audio_slot = -1;
                 room.cover_slot = -1;
                 room.prefetch_index = -1;
@@ -2094,7 +2133,7 @@ impl VrcRoomManager {
 
             let need_cur = count > 0 && (play_now || room.current_index < 0);
             if need_cur {
-                room.current_index = first_new_idx as i32;
+                room.set_current_track(first_new_idx as i32);
             }
 
             room.rev += 1;
@@ -2140,7 +2179,7 @@ impl VrcRoomManager {
 
             let mut need_cur = false;
             if room.queue.is_empty() {
-                room.current_index = -1;
+                room.set_current_track(-1);
                 need_cur = true;
             } else if room.current_index >= 0 {
                 let cur = room.current_index as usize;
@@ -2151,11 +2190,11 @@ impl VrcRoomManager {
                     }
                 } else if index == cur {
                     if index < room.queue.len() {
-                        room.current_index = index as i32;
+                        room.set_current_track(index as i32);
                     } else if room.play_mode == PLAY_MODE_SEQUENTIAL {
-                        room.current_index = -1;
+                        room.set_current_track(-1);
                     } else {
-                        room.current_index = 0;
+                        room.set_current_track(0);
                     }
                     need_cur = true;
                 } else if room.prefetch_index == index as i32 {
@@ -2255,7 +2294,7 @@ impl VrcRoomManager {
             if index >= room.queue.len() {
                 return Err(VrcRoomError::InvalidIndex);
             }
-            room.current_index = index as i32;
+            room.set_current_track(index as i32);
             room.rev += 1;
         }
 
@@ -2283,6 +2322,17 @@ impl VrcRoomManager {
         }
 
         let hints = match action {
+            "pause" => inner.execute_action_locked(db, room_id, VrcAction::Pause, now, false)?,
+            "play" => inner.execute_action_locked(db, room_id, VrcAction::Play, now, false)?,
+            "toggle_pause" => {
+                let room = &inner.rooms[&room_id];
+                let action = if room.current_index >= 0 && !room.is_paused {
+                    VrcAction::Pause
+                } else {
+                    VrcAction::Play
+                };
+                inner.execute_action_locked(db, room_id, action, now, false)?
+            }
             "next" => inner.execute_action_locked(db, room_id, VrcAction::Next, now, false)?,
             "prev" => inner.execute_action_locked(db, room_id, VrcAction::Prev, now, false)?,
             "shuffle" => {
@@ -2397,13 +2447,25 @@ impl VrcRoomManager {
         inner.reap_expired_locked(db, now);
 
         let room_id = inner.comm_slot_map[slot as usize].ok_or(VrcRoomError::SlotInactive)?;
+        let was_idle = inner
+            .rooms
+            .get(&room_id)
+            .is_some_and(|r| r.current_index < 0);
         let hints = inner.execute_action_locked(db, room_id, action, now, true)?;
         let room = inner
             .rooms
             .get_mut(&room_id)
             .ok_or(VrcRoomError::SlotInactive)?;
-        room.last_lyrics_sent_audio_slot = room.audio_slot;
-        let snap = room.to_vrc_snapshot(true);
+        let include_lyrics = match action {
+            VrcAction::Pause => false,
+            VrcAction::Play => was_idle && room.current_index >= 0,
+            _ => true,
+        };
+        // Leave any new slot from a Web track change pending for the next poll.
+        if include_lyrics {
+            room.last_lyrics_sent_audio_slot = room.audio_slot;
+        }
+        let snap = room.to_vrc_snapshot(include_lyrics);
         Ok((snap, hints))
     }
 
@@ -2461,6 +2523,270 @@ impl VrcRoomManager {
 mod tests {
     use super::*;
 
+    fn track(song_id: i64) -> QueueTrack {
+        serde_json::from_value(serde_json::json!({
+            "song_id": song_id, "title": "Track", "artist": "Artist"
+        }))
+        .unwrap()
+    }
+
+    fn room_with_tracks(count: i64) -> (DatabaseManager, VrcRoomManager, WebRoomState) {
+        let db = DatabaseManager::new(":memory:".into()).unwrap();
+        let rooms = VrcRoomManager::new(&db);
+        let (mut room, _) = rooms.create_room(&db, None, false, None).unwrap();
+        if count > 0 {
+            let tracks = (1..=count).map(track).collect();
+            room = rooms
+                .add_tracks(&db, room.room_id, AddMode::Append, tracks)
+                .unwrap()
+                .0;
+        }
+        (db, rooms, room)
+    }
+
+    #[test]
+    fn action_codes_preserve_relative_jumps_and_reserve_pause_and_play() {
+        use VrcAction::*;
+        for (code, action) in [Next, Prev, End, Mode, Shuffle, Clear]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(VrcAction::from_u8(code as u8), Some(action));
+        }
+        for offset in 1..=MAX_VRC_JUMP_OFFSET {
+            assert_eq!(VrcAction::from_u8(5 + offset as u8), Some(JumpRel(offset)));
+            assert_eq!(
+                VrcAction::from_u8(11 + offset as u8),
+                Some(JumpRel(-offset))
+            );
+        }
+        assert_eq!(VrcAction::from_u8(18), Some(Pause));
+        assert_eq!(VrcAction::from_u8(19), Some(Play));
+        assert!((20..=u8::MAX).all(|code| VrcAction::from_u8(code).is_none()));
+    }
+
+    #[test]
+    fn empty_playback_controls_only_refresh_vrc_heartbeat() {
+        let (db, rooms, room) = room_with_tracks(0);
+        assert!(!room.is_paused);
+        for action in ["pause", "play", "toggle_pause"] {
+            let (web, hints) = rooms.control_room(&db, room.room_id, action, None).unwrap();
+            assert!(!web.is_paused && hints.is_empty());
+            assert_eq!(
+                (web.rev, web.current_index, web.audio_slot),
+                (room.rev, -1, -1)
+            );
+            assert!(!web.vrc_connected);
+        }
+        for action in [VrcAction::Pause, VrcAction::Play] {
+            let (snap, hints) = rooms.action_slot_vrc(&db, room.comm_slot, action).unwrap();
+            assert!(!snap.is_paused && !snap.include_lyrics && hints.is_empty());
+            assert_eq!(
+                (snap.rev, snap.current_index, snap.audio_slot),
+                (room.rev, -1, -1)
+            );
+        }
+        assert!(rooms.get_room_web(&db, room.room_id).unwrap().vrc_connected);
+        assert!(db.load_active_vrc_rooms()[0].last_heartbeat > 0.0);
+    }
+
+    #[test]
+    fn pause_and_resume_preserve_shuffle_slots_and_duplicate_end_guard() {
+        use VrcAction::{End, Pause, Play};
+        let (db, rooms, room) = room_with_tracks(4);
+        let id = room.room_id;
+        let slot = room.comm_slot;
+        rooms
+            .control_room(&db, id, "set_mode", Some(PLAY_MODE_SHUFFLE))
+            .unwrap();
+        let (before, _) = rooms.action_slot_vrc(&db, slot, End).unwrap();
+        let end_at = rooms.inner.lock().unwrap().rooms[&id].last_end_at;
+        for (action, paused, delta) in [
+            (Pause, true, 1),
+            (Pause, true, 1),
+            (Play, false, 2),
+            (Play, false, 2),
+        ] {
+            let (snap, hints) = rooms.action_slot_vrc(&db, slot, action).unwrap();
+            assert_eq!(snap.is_paused, paused);
+            assert_eq!(snap.rev, before.rev + delta);
+            assert!(!snap.include_lyrics && hints.is_empty());
+            assert_eq!(snap.current_index, before.current_index);
+            assert_eq!(snap.audio_slot, before.audio_slot);
+            assert_eq!(snap.cover_slot, before.cover_slot);
+            assert_eq!(snap.prefetch_index, before.prefetch_index);
+            assert_eq!(snap.prefetch_audio_slot, before.prefetch_audio_slot);
+            assert_eq!(snap.prefetch_cover_slot, before.prefetch_cover_slot);
+
+            // Replay an End inside the original guard window without a wall-clock race.
+            let mut inner = rooms.inner.lock().unwrap();
+            assert_eq!(inner.rooms[&id].last_end_at, end_at);
+            inner
+                .execute_action_locked(&db, id, End, end_at + 1.0, true)
+                .unwrap();
+            assert_eq!(inner.rooms[&id].rev, snap.rev);
+            assert_eq!(inner.rooms[&id].is_paused, paused);
+            assert_eq!(inner.rooms[&id].audio_slot, before.audio_slot);
+        }
+    }
+
+    #[test]
+    fn vrc_track_changes_clear_pause_on_promotion_and_reallocation() {
+        use VrcAction::*;
+        let (db, rooms, room) = room_with_tracks(3);
+        let slot = room.comm_slot;
+        for action in [Next, Prev, End, JumpRel(1), JumpRel(-1), Clear] {
+            let (paused, _) = rooms.action_slot_vrc(&db, slot, Pause).unwrap();
+            assert!(paused.is_paused);
+            let (changed, _) = rooms.action_slot_vrc(&db, slot, action).unwrap();
+            assert!(!changed.is_paused, "{action:?}");
+            assert_eq!(changed.rev, paused.rev + 1);
+            assert_ne!(changed.audio_slot, paused.audio_slot);
+            if matches!(action, Next | End | JumpRel(1)) {
+                assert_eq!(changed.audio_slot, paused.prefetch_audio_slot);
+            }
+        }
+        let (first, _) = rooms
+            .add_tracks(&db, room.room_id, AddMode::PlayNext, vec![track(4)])
+            .unwrap();
+        assert!(!first.is_paused);
+        assert_eq!(first.current_index, 0);
+    }
+
+    #[test]
+    fn sequential_end_goes_idle_and_play_starts_with_fresh_slots_and_lyrics() {
+        let (db, rooms, room) = room_with_tracks(2);
+        let id = room.room_id;
+        let slot = room.comm_slot;
+        rooms
+            .control_room(&db, id, "set_mode", Some(PLAY_MODE_SEQUENTIAL))
+            .unwrap();
+        rooms.jump_track(&db, id, 1).unwrap();
+        rooms.control_room(&db, id, "pause", None).unwrap();
+        let (idle, _) = rooms.action_slot_vrc(&db, slot, VrcAction::End).unwrap();
+        assert_eq!(
+            (idle.current_index, idle.audio_slot, idle.cover_slot),
+            (-1, -1, -1)
+        );
+        assert!(!idle.is_paused);
+        let (unchanged, _) = rooms.control_room(&db, id, "pause", None).unwrap();
+        assert_eq!(unchanged.rev, idle.rev);
+        assert!(!unchanged.is_paused);
+        let (started, hints) = rooms.action_slot_vrc(&db, slot, VrcAction::Play).unwrap();
+        assert_eq!((started.current_index, started.prefetch_index), (0, 1));
+        assert_eq!(started.rev, idle.rev + 1);
+        assert!(started.audio_slot >= 0 && started.cover_slot >= 0);
+        assert!(started.include_lyrics && !started.is_paused);
+        assert_eq!(hints.len(), 2);
+        assert!(!rooms.poll_slot_vrc(&db, slot).unwrap().include_lyrics);
+    }
+
+    #[test]
+    fn pause_follows_the_current_track_through_queue_edits() {
+        let (db, rooms, room) = room_with_tracks(3);
+        let id = room.room_id;
+        let pause = || {
+            let (web, _) = rooms.control_room(&db, id, "pause", None).unwrap();
+            assert!(web.is_paused);
+        };
+        pause();
+        for mode in [AddMode::Append, AddMode::PlayNext] {
+            let (web, _) = rooms.add_tracks(&db, id, mode, vec![track(4)]).unwrap();
+            assert!(web.is_paused);
+            assert_eq!(web.audio_slot, room.audio_slot);
+        }
+        let (moved, _) = rooms.move_track(&db, id, 0, 2).unwrap();
+        assert!(moved.is_paused);
+        for index in [0, 2] {
+            let (removed, _) = rooms.remove_track(&db, id, index).unwrap();
+            assert!(removed.is_paused);
+            assert_eq!(removed.queue[removed.current_index as usize].song_id, 1);
+        }
+        let (_, appended, _) = rooms
+            .import_tracks(&db, id, vec![track(5)], false, false)
+            .unwrap();
+        assert!(appended.is_paused);
+        let (removed, _) = rooms
+            .remove_track(&db, id, appended.current_index as usize)
+            .unwrap();
+        assert!(!removed.is_paused);
+        assert_ne!(removed.audio_slot, room.audio_slot);
+
+        pause();
+        let (now, _) = rooms
+            .add_tracks(&db, id, AddMode::PlayNow, vec![track(6)])
+            .unwrap();
+        assert!(!now.is_paused);
+        pause();
+        let (replay, _) = rooms
+            .jump_track(&db, id, now.current_index as usize)
+            .unwrap();
+        assert!(!replay.is_paused);
+        for (replace, play_now) in [(false, true), (true, false)] {
+            pause();
+            let (_, imported, _) = rooms
+                .import_tracks(&db, id, vec![track(7)], replace, play_now)
+                .unwrap();
+            assert!(!imported.is_paused);
+        }
+        pause();
+        let (empty, _) = rooms.remove_track(&db, id, 0).unwrap();
+        assert!(!empty.is_paused && empty.queue.is_empty());
+        assert_eq!(empty.current_index, -1);
+    }
+
+    #[test]
+    fn binding_resets_pause_only_when_loading_a_saved_queue() {
+        let (db, rooms, room) = room_with_tracks(2);
+        let id = room.room_id;
+        rooms.control_room(&db, id, "pause", None).unwrap();
+        let (bound, _) = rooms.bind_user(&db, id, "new_user").unwrap();
+        assert!(bound.is_paused);
+        let (other, _) = rooms.create_room(&db, Some("other"), false, None).unwrap();
+        let (added, _) = rooms
+            .add_tracks(&db, other.room_id, AddMode::Append, vec![track(3)])
+            .unwrap();
+        assert!(!added.is_paused);
+        assert!(rooms.get_room_web(&db, id).unwrap().is_paused);
+        rooms
+            .control_room(&db, other.room_id, "pause", None)
+            .unwrap();
+        let (loaded, _) = rooms.bind_user(&db, id, "other").unwrap();
+        assert!(!loaded.is_paused);
+        assert_eq!(loaded.queue[0].song_id, 3);
+        rooms.control_room(&db, id, "pause", None).unwrap();
+        let (reused, _) = rooms
+            .create_room(&db, Some("other"), false, Some("higher"))
+            .unwrap();
+        assert!(reused.is_paused);
+        let (fresh, _) = rooms.create_room(&db, Some("other"), true, None).unwrap();
+        assert!(!fresh.is_paused);
+        assert_ne!(fresh.session_id, reused.session_id);
+        assert_eq!(fresh.queue[0].song_id, 3);
+    }
+
+    #[test]
+    fn pause_and_play_leave_unpolled_web_track_pending() {
+        let (db, rooms, room) = room_with_tracks(2);
+        let slot = room.comm_slot;
+        let first = rooms.poll_slot_vrc(&db, slot).unwrap();
+        assert!(first.include_lyrics);
+        rooms.jump_track(&db, room.room_id, 1).unwrap();
+        for action in [VrcAction::Pause, VrcAction::Play] {
+            let (snap, _) = rooms.action_slot_vrc(&db, slot, action).unwrap();
+            assert!(!snap.include_lyrics);
+            let inner = rooms.inner.lock().unwrap();
+            assert_eq!(
+                inner.rooms[&room.room_id].last_lyrics_sent_audio_slot,
+                first.audio_slot
+            );
+        }
+        let next = rooms.poll_slot_vrc(&db, slot).unwrap();
+        assert!(next.include_lyrics);
+        assert_eq!(next.current_song_id, 2);
+        assert!(!rooms.poll_slot_vrc(&db, slot).unwrap().include_lyrics);
+    }
+
     #[test]
     fn audio_level_preserves_shuffle_target_and_end_guard() {
         let dir = tempfile::tempdir().unwrap();
@@ -2473,14 +2799,7 @@ mod tests {
         assert_eq!(empty.audio_slot, -1);
         assert_eq!(empty.rev, room.rev + 1);
 
-        let tracks = (1..=4)
-            .map(|song_id| {
-                serde_json::from_value(serde_json::json!({
-                    "song_id": song_id, "title": "Track", "artist": "Artist"
-                }))
-                .unwrap()
-            })
-            .collect();
+        let tracks = (1..=4).map(track).collect();
         rooms.add_tracks(&db, id, AddMode::Append, tracks).unwrap();
         rooms
             .control_room(&db, id, "set_mode", Some(PLAY_MODE_SHUFFLE))

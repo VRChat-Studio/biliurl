@@ -173,6 +173,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/vrc/rooms/{room_id}/queue/control",
             post(api_vrc_queue_control),
         )
+        .route(
+            "/api/vrc/rooms/{room_id}/action",
+            post(api_vrc_queue_control),
+        )
         .route("/api/vrc/pool/status", get(api_vrc_pool_status))
         // Music & streaming routes
         .route("/resolve", get(resolve_song))
@@ -3679,6 +3683,7 @@ async fn build_vrc_snapshot_response(state: &AppState, snap: VrcRoomSnapshot) ->
             "rev": snap.rev,
             "playMode": snap.play_mode,
             "currentIndex": snap.current_index,
+            "isPaused": snap.is_paused,
             "currentSource": snap.current_source,
             "currentBvid": snap.current_bvid,
             "currentMediaType": snap.current_media_type,
@@ -3999,7 +4004,7 @@ async fn vrc_action_slot(
     };
     let Some(action) = action_raw.parse::<u8>().ok().and_then(VrcAction::from_u8) else {
         return vrc_public_json(
-            StatusCode::OK,
+            StatusCode::BAD_REQUEST,
             json!({
                 "ok": false,
                 "error": "invalid_action",

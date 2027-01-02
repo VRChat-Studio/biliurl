@@ -2611,6 +2611,194 @@ async fn queue_post(env: &TestEnv, path: &str, body: Value) -> Value {
     data
 }
 
+async fn vrc_snapshot(env: &TestEnv, path: &str) -> Value {
+    let resp = env
+        .send(Request::get(path).body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK, "{path}");
+    assert_vrc_no_store_headers(resp.headers());
+    let data = resp_json(resp).await;
+    assert_eq!(data["ok"], true, "{path}: {data}");
+    assert!(data["isPaused"].is_boolean(), "{path}: {data}");
+    data
+}
+
+#[tokio::test]
+async fn vrc_pause_and_play_sync_both_ways_without_reloading_media() {
+    let env = TestEnv::new().await;
+    let created = queue_post(&env, "/api/vrc/rooms", json!({})).await;
+    let code = created["room"]["room_code"].as_str().unwrap();
+    let base = format!("/api/vrc/rooms/{code}");
+    let added = queue_post(
+        &env,
+        &format!("{base}/queue/add"),
+        json!({"items":[
+            {"song_id":123456,"title":"First"}, {"song_id":777888,"title":"Second"}
+        ]}),
+    )
+    .await;
+    let initial = vrc_snapshot(&env, &format!("/vrc/r/{code}")).await;
+    let slot = initial["commSlot"].as_u64().unwrap();
+    let mut rev = added["room"]["rev"].as_u64().unwrap();
+    assert_eq!(initial["rev"], rev);
+    assert_eq!(initial["isPaused"], false);
+    let check_media = |snap: &Value| {
+        for key in [
+            "currentIndex",
+            "audioSlot",
+            "coverSlot",
+            "prefetchIndex",
+            "prefetchAudioSlot",
+            "prefetchCoverSlot",
+            "queue",
+        ] {
+            assert_eq!(snap[key], initial[key], "{key}");
+        }
+        assert_eq!(snap.get("inlineLyrics"), Some(&Value::Null));
+        assert_eq!(snap.get("inlineDanmaku"), Some(&Value::Null));
+    };
+
+    for path in ["queue/control", "action"] {
+        for (action, paused, delta) in [
+            ("pause", true, 1),
+            ("pause", true, 0),
+            ("play", false, 1),
+            ("play", false, 0),
+            ("toggle_pause", true, 1),
+            ("toggle_pause", false, 1),
+        ] {
+            let web = queue_post(&env, &format!("{base}/{path}"), json!({"action":action})).await;
+            rev += delta;
+            assert_eq!(web["room"]["is_paused"], paused);
+            assert_eq!(web["room"]["rev"], rev);
+            let poll = vrc_snapshot(&env, &format!("/vrc/s/{slot}/p/{}", rev % 2)).await;
+            assert_eq!(poll["isPaused"], paused);
+            assert_eq!(poll["rev"], rev);
+            check_media(&poll);
+        }
+    }
+
+    for (action, paused, delta) in [(18, true, 1), (18, true, 0), (19, false, 1), (19, false, 0)] {
+        let snap = vrc_snapshot(&env, &format!("/vrc/s/{slot}/x/{action}")).await;
+        rev += delta;
+        assert_eq!(snap["isPaused"], paused);
+        assert_eq!(snap["rev"], rev);
+        check_media(&snap);
+        let (status, web) = api_get_json(&env, "", &base).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(web["room"]["is_paused"], paused);
+        assert_eq!(web["room"]["rev"], rev);
+        assert_eq!(web["room"]["audio_slot"], snap["audioSlot"]);
+    }
+
+    // A command echoed by the other client must leave the version unchanged.
+    let web = queue_post(&env, &format!("{base}/action"), json!({"action":"pause"})).await;
+    let echoed = vrc_snapshot(&env, &format!("/vrc/s/{slot}/x/18")).await;
+    assert_eq!(echoed["rev"], web["room"]["rev"]);
+    assert_eq!(echoed["isPaused"], true);
+    let resumed = vrc_snapshot(&env, &format!("/vrc/s/{slot}/x/19")).await;
+    let web = queue_post(
+        &env,
+        &format!("{base}/queue/control"),
+        json!({"action":"play"}),
+    )
+    .await;
+    assert_eq!(web["room"]["rev"], resumed["rev"]);
+    assert_eq!(web["room"]["is_paused"], false);
+}
+
+#[tokio::test]
+async fn vrc_empty_controls_are_noops_and_idle_play_restarts_the_queue() {
+    let env = TestEnv::new().await;
+    let created = queue_post(&env, "/api/vrc/rooms", json!({})).await;
+    let room = &created["room"];
+    let code = room["room_code"].as_str().unwrap();
+    let base = format!("/api/vrc/rooms/{code}/queue");
+    let control = format!("{base}/control");
+    let slot = room["comm_slot"].as_u64().unwrap();
+    assert_eq!(room["is_paused"], false);
+    for action in ["pause", "play", "toggle_pause"] {
+        let web = queue_post(&env, &control, json!({"action":action})).await;
+        assert_eq!(web["room"]["rev"], room["rev"]);
+        assert_eq!(web["room"]["is_paused"], false);
+        assert_eq!(web["room"]["current_index"], -1);
+    }
+    for action in [18, 19] {
+        let snap = vrc_snapshot(&env, &format!("/vrc/s/{slot}/x/{action}")).await;
+        assert_eq!(snap["isPaused"], false);
+        assert_eq!(snap["rev"], room["rev"]);
+        assert_eq!(snap["audioSlot"], -1);
+    }
+
+    queue_post(
+        &env,
+        &format!("{base}/add"),
+        json!({"items":[
+            {"song_id":123456,"title":"First"}, {"song_id":777888,"title":"Second"}
+        ]}),
+    )
+    .await;
+    queue_post(&env, &control, json!({"action":"set_mode","play_mode":0})).await;
+    for web_action in [Some("play"), Some("toggle_pause"), None] {
+        queue_post(&env, &format!("{base}/jump"), json!({"index":1})).await;
+        let idle = vrc_snapshot(&env, &format!("/vrc/s/{slot}/x/2")).await;
+        assert_eq!(idle["currentIndex"], -1);
+        assert_eq!(idle["isPaused"], false);
+        let rev = idle["rev"].as_u64().unwrap() + 1;
+        let started = if let Some(action) = web_action {
+            let web = queue_post(&env, &control, json!({"action":action})).await;
+            assert_eq!(web["room"]["is_paused"], false);
+            assert_eq!(web["room"]["current_index"], 0);
+            assert_eq!(web["room"]["rev"], rev);
+            vrc_snapshot(&env, &format!("/vrc/s/{slot}/p/0")).await
+        } else {
+            vrc_snapshot(&env, &format!("/vrc/s/{slot}/x/19")).await
+        };
+        assert_eq!(started["isPaused"], false);
+        assert_eq!(started["currentIndex"], 0);
+        assert_eq!(started["rev"], rev);
+        assert!(started["audioSlot"].as_i64().unwrap() >= 0);
+        assert!(started["coverSlot"].as_i64().unwrap() >= 0);
+        assert_eq!(started["prefetchIndex"], 1);
+        assert_eq!(started["inlineLyrics"]["songId"], 123456);
+    }
+}
+
+#[tokio::test]
+async fn active_anonymous_and_named_rooms_restore_pause_and_resume_from_sqlite() {
+    let env = TestEnv::new().await;
+    for username in [None, Some("alice")] {
+        let created = queue_post(&env, "/api/vrc/rooms", json!({"username":username})).await;
+        let room = &created["room"];
+        let id = room["room_id"].as_u64().unwrap() as u16;
+        let code = room["room_code"].as_str().unwrap();
+        let base = format!("/api/vrc/rooms/{code}");
+        queue_post(
+            &env,
+            &format!("{base}/queue/add"),
+            json!({"items":[
+                {"song_id":123456,"title":"First"}
+            ]}),
+        )
+        .await;
+        for (action, paused) in [("pause", true), ("play", false)] {
+            let web = queue_post(&env, &format!("{base}/action"), json!({"action":action})).await;
+            let db = DatabaseManager::new(env.state.db.db_file().clone()).unwrap();
+            let restored = biliurl_rs::vrc_room::VrcRoomManager::new(&db);
+            let state = restored.get_room_web(&db, id).unwrap();
+            assert_eq!(state.is_paused, paused);
+            assert_eq!(state.rev, web["room"]["rev"].as_u64().unwrap());
+            assert_eq!(state.session_id, room["session_id"]);
+            assert_eq!(state.current_index, 0);
+            assert_eq!(state.queue[0].song_id, 123456);
+            let snap = restored.poll_slot_vrc(&db, state.comm_slot).unwrap();
+            assert_eq!(snap.is_paused, paused);
+            assert_eq!(snap.rev, state.rev);
+            assert!(snap.audio_slot >= 0);
+        }
+    }
+}
+
 #[tokio::test]
 async fn test_vrc_room_audio_level_hot_switch() {
     let env = TestEnv::new().await;
@@ -2627,15 +2815,24 @@ async fn test_vrc_room_audio_level_hot_switch() {
         ]}),
     )
     .await;
-    let before = &added["room"];
+    assert_eq!(added["room"]["is_paused"], false);
+    let paused = queue_post(
+        &env,
+        &format!("{base}/queue/control"),
+        json!({"action":"pause"}),
+    )
+    .await;
+    let before = &paused["room"];
     assert_eq!(before["audio_level"], "standard");
     let (status, claimed) = api_get_json(&env, "", &format!("/vrc/r/{code}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(claimed["ok"], true);
+    assert_eq!(claimed["isPaused"], true);
 
     let changed = queue_post(&env, &path, json!({"audio_level": "lossless"})).await;
     let room = &changed["room"];
     assert_eq!(room["audio_level"], "lossless");
+    assert_eq!(room["is_paused"], true);
     assert_eq!(room["rev"], before["rev"].as_u64().unwrap() + 1);
     assert_eq!(room["claimed"], true);
     for key in [
@@ -2653,6 +2850,7 @@ async fn test_vrc_room_audio_level_hot_switch() {
     let (status, poll) = api_get_json(&env, "", &format!("/vrc/s/{comm}/p/0")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(poll["rev"], room["rev"]);
+    assert_eq!(poll["isPaused"], true);
     assert_eq!(poll["audioSlot"], room["audio_slot"]);
     assert_ne!(poll["prefetchAudioSlot"], claimed["prefetchAudioSlot"]);
     for key in ["audioSlot", "prefetchAudioSlot"] {
@@ -2675,6 +2873,24 @@ async fn test_vrc_room_audio_level_hot_switch() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(current["room"]["audio_level"], "lossless");
     assert_eq!(current["room"]["rev"], room["rev"]);
+
+    for action in [3, 4] {
+        let snap = vrc_snapshot(&env, &format!("/vrc/s/{comm}/x/{action}")).await;
+        assert_eq!(snap["isPaused"], true);
+        assert_eq!(snap["currentSongId"], 123456);
+    }
+    let mode = queue_post(
+        &env,
+        &format!("{base}/queue/control"),
+        json!({"action":"set_mode","play_mode":1}),
+    )
+    .await;
+    assert_eq!(mode["room"]["is_paused"], true);
+    let next = vrc_snapshot(&env, &format!("/vrc/s/{comm}/x/0")).await;
+    assert_eq!(next["isPaused"], false);
+    assert_eq!(next["currentSongId"], 777888);
+    let (_, web) = api_get_json(&env, "", &base).await;
+    assert_eq!(web["room"]["is_paused"], false);
 
     let deleted = env
         .send(Request::delete(&base).body(Body::empty()).unwrap())
@@ -2760,10 +2976,12 @@ async fn queue_capacity_reports_actual_writes_and_preserves_playback() {
     assert_eq!(blocked["room"]["queue"], full["room"]["queue"]);
     assert_eq!(blocked["room"]["rev"], full["room"]["rev"].as_u64().unwrap() + 1);
 
+    queue_post(&env, &format!("{base}/control"), json!({"action":"pause"})).await;
     let next = queue_post(&env, &add, json!({
         "mode":"play_next", "items":[{"song_id":501,"title":"Next"}]
     })).await;
     assert_queue_result(&next, 1, 1, 1, "evicted");
+    assert_eq!(next["room"]["is_paused"], true);
     assert_eq!(next["room"]["current_index"], 0);
     assert_eq!(next["room"]["audio_slot"], full["room"]["audio_slot"]);
     assert_eq!(next["room"]["prefetch_index"], 1);
@@ -2774,6 +2992,7 @@ async fn queue_capacity_reports_actual_writes_and_preserves_playback() {
         "mode":"play_now", "items":[{"song_id":502,"title":"Now"},{"song_id":503,"title":"Then"}]
     })).await;
     assert_queue_result(&now, 2, 2, 2, "evicted");
+    assert_eq!(now["room"]["is_paused"], false);
     assert_eq!(now["room"]["queue"].as_array().unwrap().len(), 500);
     assert_eq!(now["room"]["current_index"], 1);
     assert_ne!(now["room"]["audio_slot"], next["room"]["audio_slot"]);
@@ -2782,10 +3001,12 @@ async fn queue_capacity_reports_actual_writes_and_preserves_playback() {
 
     // Existing policy clamps the current index when truncation removes the tail.
     let last = queue_post(&env, &format!("{base}/jump"), json!({"index":499})).await;
+    queue_post(&env, &format!("{base}/control"), json!({"action":"pause"})).await;
     let tail = queue_post(&env, &add, json!({
         "mode":"play_next", "items":[{"song_id":504,"title":"Tail"}]
     })).await;
     assert_queue_result(&tail, 1, 1, 1, "evicted");
+    assert_eq!(tail["room"]["is_paused"], false);
     assert_eq!(tail["room"]["current_index"], 498);
     assert_eq!(tail["room"]["queue"][499]["song_id"], 504);
     let room = &tail["room"];
@@ -3933,13 +4154,30 @@ async fn test_25_vrc_room_mixed_ncm_bili_playlist_dual_dispatch_proxy_and_persis
     assert_eq!(rec.queue[1].bili_cid, 555002);
     assert_eq!(rec.queue[1].bili_page, 2);
 
-    // 11. Safe migration test: opening a legacy SQLite DB missing the 4 new columns upgrades cleanly!
+    // 11. Legacy queue items and active rooms gain the new columns without losing rows.
     let legacy_tmp = TempDir::new().unwrap();
     let legacy_path = legacy_tmp.path().join("legacy.db");
     {
         let conn = rusqlite::Connection::open(&legacy_path).unwrap();
         conn.execute_batch(
-            "CREATE TABLE user_queue_items (
+            "CREATE TABLE vrc_rooms (
+                 room_id INTEGER PRIMARY KEY,
+                 comm_slot INTEGER,
+                 session_id TEXT NOT NULL,
+                 username TEXT,
+                 audio_level TEXT NOT NULL DEFAULT 'standard',
+                 claimed INTEGER NOT NULL DEFAULT 0,
+                 claim_open_until REAL NOT NULL,
+                 play_mode INTEGER NOT NULL DEFAULT 1,
+                 current_index INTEGER NOT NULL DEFAULT -1,
+                 rev INTEGER NOT NULL DEFAULT 1,
+                 created_at REAL NOT NULL,
+                 last_heartbeat REAL NOT NULL,
+                 released_at REAL
+             );
+             INSERT INTO vrc_rooms (room_id, comm_slot, session_id, claim_open_until, rev, created_at, last_heartbeat)
+                 VALUES (1234, 42, 'legacy', 0, 7, 0, 0);
+             CREATE TABLE user_queue_items (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  username TEXT NOT NULL,
                  position INTEGER NOT NULL,
@@ -3969,7 +4207,14 @@ async fn test_25_vrc_room_mixed_ncm_bili_playlist_dual_dispatch_proxy_and_persis
         .unwrap();
     }
     let migrated_db = DatabaseManager::new(legacy_path).expect("legacy DB migration must succeed");
-    assert!(migrated_db.load_active_vrc_rooms().is_empty());
+    let mut legacy = migrated_db.load_active_vrc_rooms();
+    assert_eq!(legacy.len(), 1);
+    let room = &mut legacy[0];
+    assert_eq!((room.room_id, room.rev), (1234, 7));
+    assert!(!room.is_paused);
+    room.is_paused = true;
+    assert!(migrated_db.save_vrc_room(room, false));
+    assert!(migrated_db.load_active_vrc_rooms()[0].is_paused);
 }
 
 // ==================== Test 26: NetEase Cloud Music MV Playback, Dual Dispatch & Persistence ====================
@@ -4301,18 +4546,13 @@ async fn test_vrc_relative_jump_plus_minus_six() {
     assert_eq!(snap_m1["ok"], json!(true));
     assert_eq!(snap_m1["currentIndex"], json!(1));
 
-    // Action 18 (out of range) -> invalid_action
-    let snap_bad = resp_json(
-        env.send(
-            Request::get(format!("/vrc/s/{comm_slot}/x/18"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(snap_bad["ok"], json!(false));
-    assert_eq!(snap_bad["error"], json!("invalid_action"));
+    // Codes above Play are invalid, including values that overflow u8.
+    for path in ["/x/20", "/x/255", "/x/256"] {
+        let (status, bad) = api_get_json(&env, "", &format!("/vrc/s/{comm_slot}{path}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(bad["ok"], false);
+        assert_eq!(bad["error"], "invalid_action");
+    }
 }
 
 #[tokio::test]
@@ -4443,6 +4683,14 @@ async fn test_27_bili_danmaku_protobuf_xml_fallback_and_vrc_reused_endpoints() {
         .unwrap()
         .contains("2500\t1\t25\tFFFFFF\tXML兜底弹幕 & 测试"));
     assert!(env.mock.bili_danmaku_xml_calls.load(Ordering::SeqCst) >= 1);
+
+    let comm = snap["commSlot"].as_u64().unwrap();
+    for (action, paused) in [(18, true), (19, false)] {
+        let state = vrc_snapshot(&env, &format!("/vrc/s/{comm}/x/{action}")).await;
+        assert_eq!(state["isPaused"], paused);
+        assert_eq!(state["audioSlot"], snap["audioSlot"]);
+        assert_eq!(state.get("inlineDanmaku"), Some(&Value::Null));
+    }
 
     let audio_slot = snap["audioSlot"].as_i64().unwrap();
     let r_slot_json = env

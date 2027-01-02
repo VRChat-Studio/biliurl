@@ -64,6 +64,7 @@ pub struct PersistedVrcRoom {
     pub claim_open_until: f64,
     pub play_mode: u8,
     pub current_index: i32,
+    pub is_paused: bool,
     pub rev: u64,
     pub created_at: f64,
     pub last_heartbeat: f64,
@@ -133,6 +134,7 @@ impl DatabaseManager {
                  claim_open_until REAL NOT NULL,
                  play_mode INTEGER NOT NULL DEFAULT 1,
                  current_index INTEGER NOT NULL DEFAULT -1,
+                 is_paused INTEGER NOT NULL DEFAULT 0,
                  rev INTEGER NOT NULL DEFAULT 1,
                  created_at REAL NOT NULL,
                  last_heartbeat REAL NOT NULL,
@@ -161,6 +163,7 @@ impl DatabaseManager {
 
         // Safe additive migrations for existing cache.db instances (ignore "duplicate column name")
         let migrations = [
+            "ALTER TABLE vrc_rooms ADD COLUMN is_paused INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE user_queue_items ADD COLUMN source TEXT NOT NULL DEFAULT 'ncm'",
             "ALTER TABLE user_queue_items ADD COLUMN mv_id INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE user_queue_items ADD COLUMN bvid TEXT NOT NULL DEFAULT ''",
@@ -477,8 +480,8 @@ impl DatabaseManager {
             tx.execute(
                 "INSERT OR REPLACE INTO vrc_rooms
                  (room_id, comm_slot, session_id, username, audio_level, claimed, claim_open_until,
-                  play_mode, current_index, rev, created_at, last_heartbeat, released_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                  play_mode, current_index, rev, created_at, last_heartbeat, released_at, is_paused)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     room.room_id as i64,
                     room.comm_slot.map(|s| s as i64),
@@ -493,6 +496,7 @@ impl DatabaseManager {
                     room.created_at,
                     room.last_heartbeat,
                     room.released_at,
+                    room.is_paused,
                 ],
             )?;
 
@@ -604,7 +608,7 @@ impl DatabaseManager {
         let Ok(mut stmt) = conn.prepare(
             "SELECT room_id, comm_slot, session_id, username, audio_level, claimed,
                     claim_open_until, play_mode, current_index, rev, created_at,
-                    last_heartbeat, released_at
+                    last_heartbeat, released_at, is_paused
              FROM vrc_rooms WHERE released_at IS NULL",
         ) else {
             return rooms;
@@ -627,6 +631,7 @@ impl DatabaseManager {
                 created_at: r.get(10)?,
                 last_heartbeat: r.get(11)?,
                 released_at: r.get(12)?,
+                is_paused: r.get(13)?,
                 items: Vec::new(),
             })
         }) else {
