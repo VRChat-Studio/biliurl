@@ -5,55 +5,31 @@ const themes = { auto: ['跟随系统', 'monitor'], light: ['浅色', 'sun'], da
 
 export function readAppearance(storage) {
     const theme = storage.get('theme');
-    return {
-        theme: Object.hasOwn(themes, theme) ? theme : 'auto',
-        material: storage.get('material') === 'solid' ? 'solid' : 'frosted',
-        reducedMotion: storage.get('reducedMotion') === 'true'
-    };
+    return { theme: Object.hasOwn(themes, theme) ? theme : 'auto' };
 }
 
 export function bindAppearance(root, storage, signal, update) {
     const doc = root.ownerDocument || root;
-    const theme = root.querySelector('[data-slot="theme-switch"]');
-    const material = root.querySelector('[data-slot="material-switch"]');
-    const motion = root.querySelector('[data-slot="motion-switch"]');
+    const button = root.querySelector(action('theme')) ?? root.querySelector('[data-slot="theme-switch"]');
     function sync() {
-        const prefs = readAppearance(storage);
-        Object.assign(doc.documentElement.dataset, prefs);
-        const [label, icon] = themes[prefs.theme];
-        const use = theme.querySelector('use');
+        const { theme } = readAppearance(storage);
+        doc.documentElement.dataset.theme = theme;
+        const [label, icon] = themes[theme];
+        const use = button.querySelector('use');
         use.setAttribute('href', use.getAttribute('href').split('#')[0] + '#i-' + icon);
-        theme.title = '主题为' + label + '，点击切换';
-        theme.setAttribute('aria-label', theme.title);
-        if (material) {
-            material.selected = prefs.material === 'frosted';
-            material.title = '切换磨砂与实色';
-        }
-        if (motion) {
-            motion.setAttribute('aria-pressed', String(prefs.reducedMotion));
-            motion.title = prefs.reducedMotion ? '恢复动画' : '减弱动画';
-        }
-        update?.(prefs);
+        button.title = '主题为' + label + '，点击切换';
+        button.setAttribute('aria-label', button.title);
+        update?.({ theme });
     }
-    function bind(button, key, next, onToggle) {
-        button?.addEventListener('click', () => {
-            storage.set(key, next(readAppearance(storage)[key]));
-            sync();
-            onToggle?.();
-        }, { signal });
-    }
-    bind(theme, 'theme', current => ({ auto: 'light', light: 'dark', dark: 'auto' })[current], () => {
-        replayMotion(theme?.querySelector('svg'), 'icon-pop');
-    });
-    material?.addEventListener('change', () => {
-        storage.set('material', material.selected ? 'frosted' : 'solid');
+    button.addEventListener('click', () => {
+        const { theme } = readAppearance(storage);
+        storage.set('theme', { auto: 'light', light: 'dark', dark: 'auto' }[theme]);
         sync();
-        replayMotion(material, 'mode-pop');
+        replayMotion(button.querySelector('svg'), 'icon-pop');
     }, { signal });
-    bind(motion, 'reducedMotion', current => !current, () => {
-        replayMotion(motion?.querySelector('svg'), 'icon-pop');
-    });
-    doc.defaultView.addEventListener('storage', sync, { signal });
+    doc.defaultView.addEventListener('storage', event => {
+        if (event.key === 'theme' || event.key === null) sync();
+    }, { signal });
     sync();
 }
 
@@ -357,8 +333,6 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
     const panel = slot('playback-pane');
     const bar = slot('player-bar');
     const scrim = slot('drawer-scrim');
-    const appearance = slot('appearance-controls');
-    const appearanceButton = top.querySelector(action('appearance'));
     const searchButton = top.querySelector(action('search-open'));
     const libraryButton = top.querySelector(action('library-toggle'));
     const queueButton = bar.querySelector(action('panel-queue'));
@@ -393,7 +367,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         if (previous.viewport === 'desktop' && viewport !== 'desktop') desktopSection = previous.activeSection;
         const restore = panel.contains(doc.activeElement) || library.contains(doc.activeElement);
         patch({ viewport, activeSection: desktop.matches ? desktopSection : 'discover',
-            libraryOpen: false, appearanceOpen: false, searchOpen: mobile.matches && form.contains(doc.activeElement) });
+            libraryOpen: false, searchOpen: mobile.matches && form.contains(doc.activeElement) });
         if (restore && !desktop.matches) focus(main);
     }
     function closePanel() {
@@ -402,12 +376,12 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         if (restore) focus(queueButton);
     }
     function openPanel() {
-        patch({ activeSection: 'queue', libraryOpen: false, appearanceOpen: false, searchOpen: false });
+        patch({ activeSection: 'queue', libraryOpen: false, searchOpen: false });
         if (!desktop.matches) focus(panel);
     }
     function openLibrary() {
         if (!desktop.matches) {
-            patch({ libraryOpen: true, activeSection: 'discover', appearanceOpen: false, searchOpen: false });
+            patch({ libraryOpen: true, activeSection: 'discover', searchOpen: false });
         }
         focus(library);
     }
@@ -417,7 +391,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
     }
     function setMode(mode) {
         const fromDrawer = !desktop.matches && library.contains(doc.activeElement);
-        patch({ mode: mode === 'login' ? 'login' : 'room', libraryOpen: false, searchOpen: false, appearanceOpen: false,
+        patch({ mode: mode === 'login' ? 'login' : 'room', libraryOpen: false, searchOpen: false,
             ...(!desktop.matches && { activeSection: 'discover' }) });
         if (fromDrawer) focus(main);
     }
@@ -429,7 +403,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         } else if (name === 'queue') openPanel();
     }
     function revealSearch(selecting) {
-        patch({ mode: 'room', libraryOpen: false, appearanceOpen: false,
+        patch({ mode: 'room', libraryOpen: false,
             searchOpen: mobile.matches && (selecting || form.contains(doc.activeElement)),
             ...(!desktop.matches && { activeSection: 'discover' }) });
         scrollPageToTop();
@@ -439,7 +413,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         const drawer = s.viewport !== 'desktop' && (open || s.libraryOpen);
         Object.assign(app.dataset, {
             view: s.mode, panel: open ? s.activeSection : 'closed', libraryOpen: s.libraryOpen,
-            searchOpen: s.searchOpen, appearanceOpen: s.appearanceOpen
+            searchOpen: s.searchOpen
         });
         if (previous?.mode !== s.mode) {
             for (const [mode, page] of [['room', slot('room-page')], ['login', slot('admin-page')]]) {
@@ -464,8 +438,6 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         searchButton.querySelector('use').setAttribute('href', s.searchOpen ? '#i-x' : '#i-search');
         searchButton.title = s.searchOpen ? '收起搜索' : '打开搜索';
         searchButton.setAttribute('aria-label', searchButton.title);
-        appearanceButton.setAttribute('aria-expanded', String(s.appearanceOpen));
-        show(appearance, s.viewport === 'desktop' || s.appearanceOpen);
     }
 
     function escape(event) {
@@ -473,10 +445,7 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         if (slot('overlay-root').querySelector('md-dialog[open], md-menu[open]') ||
             event.composedPath().some(node => node.matches?.('md-dialog, md-menu'))) return;
         const s = state();
-        if (s.appearanceOpen) {
-            patch({ appearanceOpen: false });
-            focus(appearanceButton);
-        } else if (s.libraryOpen) closeLibrary();
+        if (s.libraryOpen) closeLibrary();
         else if (s.searchOpen) {
             patch({ searchOpen: false });
             focus(searchButton);
@@ -509,15 +478,9 @@ export function createShell({ root, store, storage, api, overlays, bus, sourceRe
         });
         listen(libraryButton, 'click', () => state().libraryOpen ? closeLibrary() : openLibrary());
         listen(queueButton, 'click', () => state().activeSection === 'queue' ? closePanel() : openPanel());
-        listen(appearanceButton, 'click', () => patch({ appearanceOpen: !state().appearanceOpen }));
         listen(searchButton, 'click', () => {
             if (state().searchOpen) patch({ searchOpen: false });
             else search.focusSearch();
-        });
-        listen(doc, 'pointerdown', event => {
-            if (state().appearanceOpen && !appearance.contains(event.target) && !appearanceButton.contains(event.target)) {
-                patch({ appearanceOpen: false });
-            }
         });
         listen(scrim, 'click', () => state().libraryOpen ? closeLibrary() : closePanel());
         listen(doc, 'keydown', escape);

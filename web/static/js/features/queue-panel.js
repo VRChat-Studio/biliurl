@@ -1,5 +1,5 @@
 import { patchKeyedList } from '../core/dom.js';
-import { flip, reducedMotion, cancelMotion } from '../core/motion.js';
+import { flip, cancelMotion } from '../core/motion.js';
 
 const icon = id => `<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-${id}"></use></svg>`;
 const eqBars = '<span class="playing-eq" aria-hidden="true"><span></span><span></span><span></span></span>';
@@ -68,7 +68,6 @@ function project(rows, room) {
 export function createFeature(ctx) {
     const { root, store, api, services: { queueCommands: commands }, signal } = ctx;
     const find = q => root.querySelector(q);
-    const reduce = () => reducedMotion() || store.get('shell').reducedMotion;
     const visible = () => store.get('shell').activeSection === 'queue';
     let scroll, list, previous, hint, pending, previousPlayback;
     let serial = 0, rows = [];
@@ -113,7 +112,7 @@ export function createFeature(ctx) {
         const apply = () => {
             if (signal.aborted) return;
             pending = undefined;
-            const motion = animate && !reduce() && visible();
+            const motion = animate && visible();
             const update = (node, { item, key, index }, position) => {
                 const track = index === room.current_index ? 'playing' : index === room.prefetch_index ? 'prefetch' : 'normal';
                 const badge = track === 'playing' ? playback : track;
@@ -194,7 +193,7 @@ export function createFeature(ctx) {
         show(find('[data-queue-empty]'), !rows.length);
         show(list, !!rows.length);
         if (!same) scroll.scrollTop = 0;
-        return patch(room, !unchanged && same && rows.length && visible() && !reduce(), playback);
+        return patch(room, !unchanged && same && rows.length && visible(), playback);
     }
 
     async function click(event) {
@@ -258,9 +257,6 @@ export function createFeature(ctx) {
         ctx.on('queue:identity', value => { hint = value; });
         ctx.subscribe('room', s => s, render);
         ctx.subscribe('shell', s => s.activeSection, section => { if (section !== 'queue') return stopMotion(); });
-        ctx.subscribe('shell', s => s.reducedMotion, value => { if (value) return stopMotion(); });
-        const media = root.ownerDocument.defaultView.matchMedia('(prefers-reduced-motion: reduce)');
-        ctx.listen(media, 'change', event => { if (event.matches) return stopMotion(); });
     }
     return { mount, render };
 }

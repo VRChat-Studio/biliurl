@@ -1,28 +1,7 @@
 const running = new WeakMap();
-// CSS preferences do not stop Web Animations which are already in flight.
-const active = new Set();
-let stopWatching;
-
-function watchMotion(animation) {
-    active.add(animation);
-    if (stopWatching) return;
-    const media = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const cancel = () => {
-        if (reducedMotion()) for (const item of active) item.cancel();
-    };
-    const observer = new MutationObserver(cancel);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-reduced-motion'] });
-    media?.addEventListener('change', cancel);
-    stopWatching = () => {
-        observer.disconnect();
-        media?.removeEventListener('change', cancel);
-        stopWatching = undefined;
-    };
-}
 
 export function reducedMotion() {
-    return globalThis.document?.documentElement?.dataset.reducedMotion === 'true' ||
-        !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    return false;
 }
 
 export function cancelMotion(node) {
@@ -32,10 +11,9 @@ export function cancelMotion(node) {
 
 async function animate(node, frames, { duration = 260, easing = 'cubic-bezier(.22,1.18,.36,1)', signal } = {}) {
     cancelMotion(node);
-    if (signal?.aborted || reducedMotion() || !node.animate) return;
+    if (signal?.aborted || !node.animate) return;
     const animation = node.animate(frames, { duration, easing });
     running.set(node, animation);
-    watchMotion(animation);
     const stop = () => animation.cancel();
     signal?.addEventListener('abort', stop, { once: true });
     try {
@@ -43,15 +21,13 @@ async function animate(node, frames, { duration = 260, easing = 'cubic-bezier(.2
     } catch (error) {
         if (error.name !== 'AbortError') throw error;
     } finally {
-        active.delete(animation);
-        if (!active.size) stopWatching?.();
         signal?.removeEventListener('abort', stop);
         if (running.get(node) === animation) running.delete(node);
     }
 }
 
 export function replayMotion(node, name) {
-    if (!node || reducedMotion()) return;
+    if (!node) return;
     delete node.dataset.motion;
     // Force style invalidation so repeated clicks replay the keyframe cleanly.
     void node.offsetWidth;
@@ -59,7 +35,7 @@ export function replayMotion(node, name) {
 }
 
 export function flip(root, patch, options = {}) {
-    if (reducedMotion() || options.signal?.aborted) {
+    if (options.signal?.aborted) {
         patch();
         return Promise.resolve();
     }
@@ -109,7 +85,7 @@ export function attachSlidingPill(container, itemSelector, isActive, { signal } 
             pill.style.opacity = '0';
             return;
         }
-        const skip = instant || !initialized || reducedMotion();
+        const skip = instant || !initialized;
         if (skip) pill.dataset.instant = 'true';
         pill.style.opacity = '1';
         pill.style.width = active.offsetWidth + 'px';

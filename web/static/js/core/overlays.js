@@ -1,5 +1,4 @@
 import { element } from './dom.js';
-import { reducedMotion } from './motion.js';
 
 // Animate the whole dialog around its center. Slotted content moves with it.
 function dialogOpenAnimation() {
@@ -61,7 +60,7 @@ export function createOverlays({ root = document.body } = {}) {
         const abort = () => finish();
         const close = value => {
             if (owner.signal.aborted) return;
-            if (!animated || reducedMotion()) return finish(value);
+            if (!animated) return finish(value);
             owner.abort();
             node.dataset.state = 'closing';
             node.inert = true;
@@ -79,7 +78,7 @@ export function createOverlays({ root = document.body } = {}) {
 
     async function showSurface(surface, owner) {
         try {
-            surface.quick = reducedMotion();
+            surface.quick = false;
             await surface.show();
         } catch (error) {
             owner.close({ error });
@@ -197,7 +196,7 @@ export function createOverlays({ root = document.body } = {}) {
                     item.setAttribute('aria-current', 'true');
                     item.append(menuIcon('check', 'end'));
                 }
-                // In quick mode the menu can finish closing before click bubbles.
+                // Capture the selection as the menu starts closing.
                 item.addEventListener('close-menu', event => {
                     const { kind, key } = event.detail.reason;
                     if (!item.disabled && (kind === 'click-selection' ||

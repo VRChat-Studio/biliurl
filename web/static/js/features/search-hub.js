@@ -1,5 +1,4 @@
 import { escapeHtml as esc, safeImageUrl } from '../core/dom.js';
-import { reducedMotion } from '../core/motion.js';
 
 const icon = (name, slotted = false) => `<svg class="icon" ${slotted ? 'slot="icon" ' : ''}aria-hidden="true" focusable="false"><use href="#i-${name}"></use></svg>`;
 const sources = { all: '全部', ncm: '网易云', playlist: '歌单', bili: 'B站' };
@@ -342,12 +341,10 @@ export function createFeature(ctx) {
                 第 ${esc(s.page)} 页<md-outlined-button data-action="next" ${!s.hasMore ? 'disabled' : ''}>下一页</md-outlined-button></div>` : ''}`;
         capacity();
         // Offset the existing CSS keyframes without generating style attributes.
-        if (!reducedMotion() && !store.get('shell').reducedMotion) {
-            for (const animation of results.getAnimations?.({ subtree: true }) ?? []) {
-                const node = animation.effect?.target;
-                if (node?.dataset.motion === 'stagger') {
-                    animation.effect.updateTiming({ delay: Math.min(Number(node.dataset.index), 8) * 38 });
-                }
+        for (const animation of results.getAnimations?.({ subtree: true }) ?? []) {
+            const node = animation.effect?.target;
+            if (node?.dataset.motion === 'stagger') {
+                animation.effect.updateTiming({ delay: Math.min(Number(node.dataset.index), 8) * 38 });
             }
         }
     }
