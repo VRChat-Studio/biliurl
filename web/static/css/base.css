@@ -155,26 +155,3 @@ summary::-webkit-details-marker { display: none; }
         text-decoration: underline;
     }
 }
-
-/* Both switches also cover generated indicators and the native modal backdrop. */
-[data-reduced-motion="true"],
-[data-reduced-motion="true"] *,
-[data-reduced-motion="true"]::before,
-[data-reduced-motion="true"]::after,
-[data-reduced-motion="true"] *::before,
-[data-reduced-motion="true"] *::after,
-[data-reduced-motion="true"] dialog::backdrop {
-    animation: none !important;
-    animation-play-state: paused !important;
-    transition: none !important;
-    scroll-behavior: auto !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after, dialog::backdrop {
-        animation: none !important;
-        animation-play-state: paused !important;
-        transition: none !important;
-        scroll-behavior: auto !important;
-    }
-}

@@ -14,7 +14,6 @@
         radial-gradient(circle at 86% 20%, var(--monet-glow-2), transparent 48%),
         radial-gradient(circle at 50% 88%, var(--monet-glow-3), transparent 52%);
 }
-:root[data-monet] .ambient-bg { opacity: .68; }
 :is(.island, .top-bar, .player-bar, .panel, .card, .module-error-card, .toast) {
     --surface-color: var(--panel);
     background-color: var(--surface-color);
@@ -34,30 +33,19 @@
     box-shadow: var(--shadow-toast);
 }
 @media (width < 1100px) {
-    .appearance-controls {
-        --surface-color: var(--md-sys-color-surface-container-high);
-        --glass-opacity: 94%;
-        box-shadow: var(--shadow-menu);
-        border-radius: 20px;
-        border: 1px solid var(--md-card-border);
-        background-color: var(--surface-color);
-    }
     .library-pane, .playback-pane { --glass-opacity: 95%; box-shadow: var(--shadow-dialog); }
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-    @media not (prefers-reduced-transparency: reduce) {
-        :root[data-material="frosted"] .ambient-bg { opacity: 1; }
-        :root[data-material="frosted"] :is(.island, .top-bar, .player-bar, .panel, .card, .module-error-card, .toast,
-            [data-appearance-open="true"] .appearance-controls) {
-            background-color: color-mix(in srgb, var(--surface-color) var(--glass-opacity, var(--material-opacity)), transparent);
-            -webkit-backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
-            backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
-        }
+    .ambient-bg { opacity: 1; }
+    :root :is(.island, .top-bar, .player-bar, .panel, .card, .module-error-card, .toast) {
+        background-color: color-mix(in srgb, var(--surface-color) var(--glass-opacity, var(--material-opacity)), transparent);
+        -webkit-backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
+        backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
     }
-}
-@media (forced-colors: active) {
-    :root[data-material] .app-shell * { backdrop-filter: none !important; }
-    :root[data-material] .ambient-bg { display: none; }
+    [data-playing="true"] .player-glow {
+        opacity: .3;
+        animation: player-glow 3.6s ease-in-out infinite alternate;
+    }
 }
 
 .panel__header, .panel__actions, .button-group, .dialog__actions, .empty-state__actions {
@@ -147,18 +135,6 @@ md-filled-icon-button.playback-controls__primary.is-playing { --md-filled-icon-b
 md-filled-icon-button.collection-hero__play { --play-size: 52px; --icon-size: 24px; }
 md-filled-icon-button.track-card__play { --play-size: 40px; --icon-size: 20px; }
 
-.top-bar md-switch {
-    flex: none;
-    --md-switch-track-width: 42px;
-    --md-switch-track-height: 26px;
-    --md-switch-handle-width: 14px;
-    --md-switch-handle-height: 14px;
-    --md-switch-selected-handle-width: 20px;
-    --md-switch-selected-handle-height: 20px;
-    --md-switch-pressed-handle-width: 22px;
-    --md-switch-pressed-handle-height: 22px;
-    --md-switch-state-layer-size: 36px;
-}
 md-outlined-text-field, md-outlined-select {
     inline-size: 100%;
     min-inline-size: 0;
@@ -231,8 +207,8 @@ button.button--danger, .dialog[data-tone="danger"] button.dialog__accept {
     --button-fg: var(--md-sys-color-on-error-container);
     border-color: transparent;
 }
-.theme-toggle { position: fixed; inset-block-start: calc(var(--safe-top) + 12px); inset-inline-end: 16px; }
-.theme-toggle svg { inline-size: 20px; block-size: 20px; }
+body > .theme-toggle { position: fixed; inset-block-start: calc(var(--safe-top) + 12px); inset-inline-end: 16px; }
+body > .theme-toggle svg { inline-size: 20px; block-size: 20px; }
 @media (hover: hover) {
     button:where(:enabled):not(:has(> md-ripple)):hover {
         background-color: color-mix(in srgb, var(--button-fg, currentColor) 8%, var(--button-bg, transparent));
@@ -364,10 +340,6 @@ md-chip-set.login-methods {
     box-shadow: 0 0 24px 6px var(--brand);
     opacity: 0;
     pointer-events: none;
-}
-[data-material="frosted"] [data-playing="true"] .player-glow {
-    opacity: .3;
-    animation: player-glow 3.6s ease-in-out infinite alternate;
 }
 @keyframes player-glow { to { opacity: .5; } }
 .playing-eq {

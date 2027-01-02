@@ -78,6 +78,7 @@
     --shadow-none: none;
     --material-blur: 24px;
     --material-saturate: 140%;
+    --md-border-subtle: var(--solid-border);
     --md-card-border: var(--md-border-subtle);
     --md-divider-color: var(--md-border-subtle);
     --md-divider-thickness: 1px;
@@ -170,7 +171,7 @@
     --md-sys-color-scrim: #140E1C;
     --md-sys-color-shadow: #211633;
 
-    --md-border-subtle: rgba(28, 27, 31, .07);
+    --solid-border: rgba(28, 27, 31, .07);
     --frosted-border: rgba(103, 80, 164, .12);
     --frosted-high: rgba(234, 230, 245, .72);
     --material-opacity: 72%;
@@ -224,7 +225,7 @@
     --md-sys-color-scrim: #08070C;
     --md-sys-color-shadow: #000000;
 
-    --md-border-subtle: rgba(255, 255, 255, .055);
+    --solid-border: rgba(255, 255, 255, .055);
     --frosted-border: rgba(255, 255, 255, .1);
     --frosted-high: rgba(38, 34, 52, .64);
     --material-opacity: 68%;
@@ -279,7 +280,7 @@
         --md-sys-color-scrim: #08070C;
         --md-sys-color-shadow: #000000;
 
-        --md-border-subtle: rgba(255, 255, 255, .055);
+        --solid-border: rgba(255, 255, 255, .055);
         --frosted-border: rgba(255, 255, 255, .1);
         --frosted-high: rgba(38, 34, 52, .64);
         --material-opacity: 68%;
@@ -293,10 +294,8 @@
 }
 
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-    @media not (prefers-reduced-transparency: reduce) {
-        :root[data-material="frosted"] {
-            --md-border-subtle: var(--frosted-border);
-            --raised: var(--frosted-high);
-        }
+    :root {
+        --md-border-subtle: var(--frosted-border);
+        --raised: var(--frosted-high);
     }
 }

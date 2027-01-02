@@ -25,17 +25,18 @@
     gap: 12px;
     padding-inline: 16px;
 }
-.top-bar__start, .top-bar__actions, .appearance-controls, .global-search,
+.top-bar__start, .top-bar__actions, .global-search,
 .player-bar__start, .player-bar__end, .player-bar__heading, .playback-controls {
     display: flex;
     align-items: center;
     gap: 8px;
 }
 .top-bar__actions, .player-bar__end { justify-content: flex-end; }
-.top-bar__actions, .appearance-controls { gap: 4px; }
+/* Leave room for the icon button's 48px touch target around its 36px state layer. */
+.top-bar__actions { gap: 6px; }
 .global-search { inline-size: 100%; max-inline-size: 540px; justify-self: center; }
 .global-search__input { flex: 1 1 0; min-inline-size: 0; }
-.top-bar :is([data-shell-action="library-toggle"], [data-shell-action="search-open"], [data-shell-action="appearance"]) {
+.top-bar :is([data-shell-action="library-toggle"], [data-shell-action="search-open"]) {
     display: none;
 }
 
@@ -119,15 +120,9 @@
 @media (width < 1100px) {
     .station-grid { grid-template-columns: minmax(0, 1fr); }
     .top-bar { grid-template-columns: auto minmax(0, 1fr) auto; padding-inline: 10px; gap: 8px; }
-    .top-bar__start, .top-bar__actions { gap: 2px; }
-    .top-bar :is([data-shell-action="library-toggle"], [data-shell-action="appearance"]) { display: inline-flex; }
-    .appearance-controls {
-        position: absolute;
-        inset-block-start: calc(100% + 6px);
-        inset-inline-end: 0;
-        z-index: var(--z-menu);
-        padding: 8px;
-    }
+    .top-bar__start { gap: 2px; }
+    .top-bar__actions { gap: 4px; }
+    .top-bar [data-shell-action="library-toggle"] { display: inline-flex; }
     .library-pane, .playback-pane {
         position: fixed;
         z-index: 18;
@@ -160,7 +155,7 @@
     .playback-controls { gap: 2px; }
 }
 @media (720px <= width < 840px) {
-    .top-bar__brand span, .top-bar__login span { display: none; }
+    .top-bar__brand span { display: none; }
     .player-bar { grid-template-columns: minmax(0, 1fr) 246px minmax(0, 1fr); gap: 4px; padding-inline: 6px; }
 }
 
@@ -200,9 +195,10 @@
     .player-bar__end { grid-area: 2 / 3; gap: 0; }
     .player-bar__status { grid-area: 3 / 2 / 4 / 4; text-align: center; }
 }
-@media (width < 480px) {
+@media (width < 480px), (720px <= width < 840px) {
+    /* The inner button inherits the gap even when the label slot is empty. */
+    .top-bar__login { min-inline-size: var(--size-touch); gap: 0; }
     .top-bar__login span { display: none; }
-    .top-bar__login { padding-inline: 10px; }
 }
 @media (width < 390px) {
     .player-bar { grid-template-columns: 0 minmax(220px, 1fr) auto; }
