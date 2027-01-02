@@ -1,13 +1,13 @@
 /* Iris, mint and tonal surfaces. An explicit theme always wins over the OS. */
-@property --monet-glow-1 { syntax: '<color>'; inherits: true; initial-value: rgba(142, 108, 255, .26); }
-@property --monet-glow-2 { syntax: '<color>'; inherits: true; initial-value: rgba(76, 130, 255, .20); }
-@property --monet-glow-3 { syntax: '<color>'; inherits: true; initial-value: rgba(208, 188, 255, .16); }
+@property --monet-glow-1 { syntax: '<color>'; inherits: true; initial-value: rgba(142, 108, 255, .04); }
+@property --monet-glow-2 { syntax: '<color>'; inherits: true; initial-value: rgba(76, 130, 255, .03); }
+@property --monet-glow-3 { syntax: '<color>'; inherits: true; initial-value: rgba(208, 188, 255, .02); }
 
 :root {
     color-scheme: light;
-    --monet-glow-1: rgba(142, 108, 255, .24);
-    --monet-glow-2: rgba(76, 130, 255, .18);
-    --monet-glow-3: rgba(208, 188, 255, .16);
+    --monet-glow-1: rgba(142, 108, 255, .04);
+    --monet-glow-2: rgba(76, 130, 255, .03);
+    --monet-glow-3: rgba(208, 188, 255, .02);
     --md-ref-palette-error40: #AF1D35;
     --md-ref-palette-error100: #FFFFFF;
 
@@ -40,11 +40,11 @@
     --space-8: 32px;
     --space-10: 40px;
     --space-12: 48px;
-    --layout-gutter: var(--space-3);
-    --layout-gap: var(--space-3);
+    --layout-gutter: var(--space-2);
+    --layout-gap: var(--space-2);
     --shell-gap: var(--layout-gap);
     --shell-gutter: var(--layout-gutter);
-    --shell-radius: 20px;
+    --shell-radius: var(--radius-md);
     --shell-top-height: 60px;
     --shell-player-height: 84px;
     --shell-library-width: 272px;
@@ -66,6 +66,8 @@
     --size-nav: 64px;
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-top: env(safe-area-inset-top, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
 
     --radius-xs: 4px;
     --radius-sm: 8px;
@@ -80,8 +82,6 @@
     --material-saturate: 140%;
     --md-border-subtle: var(--solid-border);
     --md-card-border: var(--md-border-subtle);
-    --md-divider-color: var(--md-border-subtle);
-    --md-divider-thickness: 1px;
     --material-toast-opacity: 94%;
     --z-sticky: 10;
     --z-nav: 20;
@@ -120,7 +120,8 @@
     --tone: var(--md-sys-color-secondary-container);
     --on-tone: var(--md-sys-color-on-secondary-container);
     --canvas: var(--md-sys-color-surface);
-    --panel: var(--md-sys-color-surface-container-low);
+    /* Monet tints the surface roles. Each theme uses its brighter panel role. */
+    --panel: var(--md-sys-color-surface-container-lowest);
     --control: var(--md-sys-color-surface-container);
     --raised: var(--md-sys-color-surface-container-high);
     --high: var(--md-sys-color-surface-container-highest);
@@ -155,12 +156,15 @@
     --md-sys-color-on-success: #FFFFFF;
     --md-sys-color-success-container: rgba(27, 135, 75, 0.12);
     --md-sys-color-on-success-container: #004C2D;
-    --md-sys-color-surface: #F7F5FC;
-    --md-sys-color-surface-container-lowest: #FBF9FE;
-    --md-sys-color-surface-container-low: #FFFFFF;
-    --md-sys-color-surface-container: #F2EFF7;
-    --md-sys-color-surface-container-high: #EAE6F5;
-    --md-sys-color-surface-container-highest: #DDD7EC;
+    --md-sys-color-surface: #EBEAF2;
+    --md-sys-color-surface-container-lowest: #FCFBFF;
+    --md-sys-color-surface-container-low: #F5F4FB;
+    --md-sys-color-surface-container: #F1EFF8;
+    --md-sys-color-surface-container-high: #E5E3EE;
+    --md-sys-color-surface-container-highest: #DBD8E6;
+    --search-surface: #FFFFFF;
+    --island-opacity: 94%;
+    --ambient-opacity: .65;
     --md-sys-color-on-surface: #1C1B1F;
     --md-sys-color-on-surface-variant: #5E5968;
     --md-sys-color-outline: #79747E;
@@ -209,12 +213,16 @@
     --md-sys-color-on-success: #003823;
     --md-sys-color-success-container: rgba(126, 226, 168, 0.14);
     --md-sys-color-on-success-container: #BCF2D3;
-    --md-sys-color-surface: #0E0D14;
+    --md-sys-color-surface: #0A0A0D;
     --md-sys-color-surface-container-lowest: #0D0D12;
-    --md-sys-color-surface-container-low: #16141F;
-    --md-sys-color-surface-container: #201E28;
-    --md-sys-color-surface-container-high: #211E2D;
-    --md-sys-color-surface-container-highest: #2C283B;
+    --md-sys-color-surface-container-low: #111017;
+    --md-sys-color-surface-container: #15141B;
+    --md-sys-color-surface-container-high: #1E1D26;
+    --md-sys-color-surface-container-highest: #272531;
+    --panel: var(--md-sys-color-surface-container);
+    --search-surface: #1E1D26;
+    --island-opacity: 92%;
+    --ambient-opacity: .55;
     --md-sys-color-on-surface: #E8E4F0;
     --md-sys-color-on-surface-variant: #A7A1B5;
     --md-sys-color-outline: #938F99;
@@ -264,12 +272,16 @@
         --md-sys-color-on-success: #003823;
         --md-sys-color-success-container: rgba(126, 226, 168, 0.14);
         --md-sys-color-on-success-container: #BCF2D3;
-        --md-sys-color-surface: #0E0D14;
+        --md-sys-color-surface: #0A0A0D;
         --md-sys-color-surface-container-lowest: #0D0D12;
-        --md-sys-color-surface-container-low: #16141F;
-        --md-sys-color-surface-container: #201E28;
-        --md-sys-color-surface-container-high: #211E2D;
-        --md-sys-color-surface-container-highest: #2C283B;
+        --md-sys-color-surface-container-low: #111017;
+        --md-sys-color-surface-container: #15141B;
+        --md-sys-color-surface-container-high: #1E1D26;
+        --md-sys-color-surface-container-highest: #272531;
+        --panel: var(--md-sys-color-surface-container);
+        --search-surface: #1E1D26;
+        --island-opacity: 92%;
+        --ambient-opacity: .55;
         --md-sys-color-on-surface: #E8E4F0;
         --md-sys-color-on-surface-variant: #A7A1B5;
         --md-sys-color-outline: #938F99;

@@ -14,16 +14,27 @@
         radial-gradient(circle at 86% 20%, var(--monet-glow-2), transparent 48%),
         radial-gradient(circle at 50% 88%, var(--monet-glow-3), transparent 52%);
 }
-:is(.island, .top-bar, .player-bar, .panel, .card, .module-error-card, .toast) {
-    --surface-color: var(--panel);
+.top-bar, .player-bar {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+}
+:is(.island, .panel, .card, .module-error-card, .toast) {
     background-color: var(--surface-color);
-    border: 1px solid var(--md-border-subtle);
+    border: none;
     border-radius: var(--shell-radius);
-    transition: background-color 650ms var(--ease-standard), border-color 650ms var(--ease-standard);
+    transition: background-color 650ms var(--ease-standard);
+}
+.island {
+    --surface-color: var(--panel);
+    --glass-opacity: var(--island-opacity);
 }
 :is(.panel, .card, .module-error-card) {
     --surface-color: var(--control);
-    --radius-inner: 12px;
+    --radius-inner: var(--radius-md);
     padding: 16px;
 }
 .toast {
@@ -36,9 +47,9 @@
     .library-pane, .playback-pane { --glass-opacity: 95%; box-shadow: var(--shadow-dialog); }
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-    .ambient-bg { opacity: 1; }
-    :root :is(.island, .top-bar, .player-bar, .panel, .card, .module-error-card, .toast) {
-        background-color: color-mix(in srgb, var(--surface-color) var(--glass-opacity, var(--material-opacity)), transparent);
+    .ambient-bg { opacity: var(--ambient-opacity); }
+    :root :is(.island, .toast) {
+        background-color: color-mix(in srgb, var(--surface-color) var(--glass-opacity), transparent);
         -webkit-backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
         backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
     }
@@ -63,22 +74,15 @@
     justify-content: space-between;
     gap: 8px;
     block-size: var(--pane-header-height);
-    padding-inline: 20px;
+    padding-inline: var(--space-4);
 }
+.main-stage .pane-header { padding-inline: var(--stage-padding); }
 .pane-header :is(h2, h3, .pane-header__title) {
     min-inline-size: 0;
     font: var(--type-title-md);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-}
-:is(.pane-header, .track-table__header) + md-divider {
-    display: block;
-    flex: none;
-    align-self: stretch;
-    inline-size: 100%;
-    block-size: var(--md-divider-thickness);
-    margin: 0;
 }
 
 /* Material Web paints its surfaces and state layers inside the shadow root. */
@@ -141,6 +145,16 @@ md-outlined-text-field, md-outlined-select {
     --md-outlined-text-field-container-shape: var(--radius-md);
     --md-outlined-select-text-field-container-shape: var(--radius-md);
 }
+@media (forced-colors: none) {
+    md-outlined-text-field, md-outlined-select {
+        border-radius: var(--radius-md);
+        background-color: var(--raised);
+        --md-outlined-text-field-outline-color: transparent;
+        --md-outlined-text-field-hover-outline-color: transparent;
+        --md-outlined-select-text-field-outline-color: transparent;
+        --md-outlined-select-text-field-hover-outline-color: transparent;
+    }
+}
 md-dialog {
     min-inline-size: min(320px, calc(100vw - 32px));
     max-inline-size: min(440px, calc(100vw - 32px));
@@ -182,7 +196,7 @@ md-chip-set {
     gap: 6px;
     padding: 8px 14px;
     border-radius: var(--radius-full);
-    border: 1px solid var(--outline);
+    border: none;
     background-color: var(--button-bg);
     color: var(--button-fg);
     font: 600 .84375rem/1.35 var(--font-sans);
@@ -195,17 +209,15 @@ md-chip-set {
     padding: 0;
     --button-fg: var(--muted);
 }
-:where(button, a):is(.icon-button, .theme-toggle, .button--text) { border-color: transparent; }
+:where(button, a).dialog__cancel { border: 1px solid var(--outline); }
 :where(button, a):is(.button--tonal, .button--filled, .module-error-card__btn, .dialog__accept),
 button.icon-button:is([aria-expanded="true"], [aria-pressed="true"]) {
     --button-bg: var(--tone);
     --button-fg: var(--on-tone);
-    border-color: transparent;
 }
 button.button--danger, .dialog[data-tone="danger"] button.dialog__accept {
     --button-bg: var(--md-sys-color-error-container);
     --button-fg: var(--md-sys-color-on-error-container);
-    border-color: transparent;
 }
 body > .theme-toggle { position: fixed; inset-block-start: calc(var(--safe-top) + 12px); inset-inline-end: 16px; }
 body > .theme-toggle svg { inline-size: 20px; block-size: 20px; }
@@ -281,17 +293,18 @@ md-chip-set.login-methods {
     gap: 4px;
     padding-inline: 4px;
     border-radius: var(--radius-full);
-    background-color: var(--raised);
-    border: 1px solid var(--md-border-subtle);
-    transition: var(--state-transition), box-shadow var(--duration-sm) var(--ease-standard);
+    background-color: var(--search-surface);
+    border: none;
+    transition: background-color var(--duration-sm) var(--ease-standard);
 }
 .global-search:focus-within {
-    border-color: var(--brand);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 12%, transparent);
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
 }
 .global-search__input {
     font-size: .875rem;
     background: transparent;
+    border: none;
     padding-inline: 2px;
     outline: none;
     text-overflow: ellipsis;
@@ -412,7 +425,8 @@ md-chip-set.login-methods {
     min-block-size: var(--size-control);
     padding: var(--space-3) var(--space-4);
     border-radius: var(--radius-inner, var(--radius-lg));
-    background-color: var(--control);
+    border: none;
+    background-color: var(--raised);
     color: var(--ink);
     font: var(--type-body-lg);
     accent-color: var(--brand);
@@ -420,8 +434,10 @@ md-chip-set.login-methods {
 }
 
 :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
-:is(.input, .field__control, .select-wrapper select, .search__input):focus {
+:is(.input, .field__control, .select-wrapper select, .search__input):focus:where(:not([aria-invalid="true"], :user-invalid)) {
     background-color: var(--high);
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
 }
 :is(input, textarea, select):is([aria-invalid="true"], :user-invalid) {
     outline: 2px solid var(--md-sys-color-error);
@@ -452,7 +468,7 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
     inset-inline: 0;
     padding: 14px;
     background: var(--md-sys-color-surface-container-highest);
-    border: 1px solid var(--md-sys-color-outline-variant);
+    border: none;
     border-radius: var(--radius-lg);
     box-shadow: var(--elev-3, var(--shadow-menu));
     transform-origin: 25% top;
@@ -479,8 +495,6 @@ textarea:is(.input, .field__control) { min-block-size: 120px; resize: vertical; 
     height: 12px;
     transform: rotate(45deg);
     background: inherit;
-    border-top: inherit;
-    border-left: inherit;
     pointer-events: none;
 }
 
@@ -526,16 +540,13 @@ details[open] > summary .icon,
     overflow: hidden;
     padding-inline: var(--drawer-inset, 16px);
     background: var(--md-sys-color-surface-container-high);
-    border: 1px solid var(--md-sys-color-outline-variant);
-    border-block-width: 0;
+    border: none;
     border-radius: var(--radius-lg);
-    transition: margin-block-start var(--drawer-motion), padding-block var(--drawer-motion),
-        border-block-width var(--drawer-motion);
+    transition: margin-block-start var(--drawer-motion), padding-block var(--drawer-motion);
 }
 .contextual-drawer[data-open="true"] > .contextual-drawer__inner {
     margin-block-start: 10px;
     padding-block: var(--drawer-inset, 16px);
-    border-block-width: 1px;
 }
 
 @supports selector(details::details-content) {
@@ -738,8 +749,8 @@ md-menu-item > :is([slot="headline"], [slot="start"].icon, .popover-menu__check)
     position: fixed;
     z-index: var(--z-toast);
     inset-block-end: var(--bottom-offset);
-    inset-inline-end: var(--layout-gutter);
-    inline-size: min(360px, 100% - 2 * var(--layout-gutter));
+    inset-inline-end: var(--station-right);
+    inline-size: min(360px, 100% - var(--station-left) - var(--station-right));
 }
 .toast, .status-toast {
     --overlay-opacity: var(--material-toast-opacity);

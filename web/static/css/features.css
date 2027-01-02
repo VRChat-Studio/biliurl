@@ -3,7 +3,7 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
-    padding: 16px;
+    padding: var(--space-2) var(--space-4) var(--space-4);
     scrollbar-gutter: stable;
 }
 .room-pane__body > * { flex: none; }
@@ -61,7 +61,7 @@
     gap: 4px;
     padding: 3px 4px 3px 10px;
     background: var(--md-sys-color-surface-container-high);
-    border: 1px solid var(--md-sys-color-outline-variant);
+    border: none;
     border-radius: 14px;
     clip-path: inset(0 0 0 50% round 9999px);
     opacity: 0;
@@ -74,7 +74,10 @@
     pointer-events: auto;
     transition: clip-path 360ms var(--ease-emphasized-decel), opacity 200ms var(--ease-emphasized-decel);
 }
-.room-join-expand:focus-within { border-color: var(--md-sys-color-primary); }
+.room-join-expand:focus-within {
+    outline: 2px solid var(--brand);
+    outline-offset: -2px;
+}
 .room-join-expand__input {
     min-width: 0;
     min-height: 0;
@@ -180,7 +183,7 @@
     height: 28px;
     padding: 0 10px 0 12px;
     border-radius: var(--radius-pill, var(--radius-full));
-    border: 1px solid var(--md-sys-color-outline-variant);
+    border: none;
     background: var(--md-sys-color-surface-container-high);
     color: var(--md-sys-color-on-surface-variant);
     font: var(--type-label-md);
@@ -194,12 +197,13 @@
     color: var(--md-sys-color-primary);
 }
 @media (hover: hover) {
-    .room-quality-trigger:enabled:hover {
-        border-color: color-mix(in srgb, currentColor 35%, transparent);
+    .room-quality-trigger:where(:enabled):hover {
+        background-color: color-mix(in srgb, currentColor 7%, var(--md-sys-color-surface-container-high));
     }
 }
 .room-quality-trigger:focus-visible {
-    border-color: var(--md-sys-color-primary);
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
     background: color-mix(in srgb, currentColor 10%, var(--md-sys-color-surface-container-high));
 }
 .room-quality-trigger[aria-expanded="true"] {
@@ -239,8 +243,8 @@
 :is(.room-pool, .pool-status)[data-state="error"] { color: var(--md-sys-color-error); }
 .room-pool, .pool-status {
     margin-block-start: auto;
-    border-radius: 16px;
-    background: var(--raised);
+    border-radius: var(--radius-md);
+    background: var(--control);
     padding: 12px;
 }
 :is(.room-pool, .pool-status) dl {
@@ -268,6 +272,7 @@
 .stage__header-end { flex: none; }
 .source-filter-chips { flex-wrap: nowrap; }
 @container stage (width < 580px) {
+    .stage-pane { --stage-padding: 14px; }
     .stage__header-end, .source-filter-chips { gap: 4px; }
     .stage__header-end {
         --md-filter-chip-label-text-size: .75rem;
@@ -308,7 +313,8 @@
 .discovery-home, .search-results {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    padding: var(--stage-padding);
+    align-content: start;
+    padding: var(--space-2) var(--stage-padding) var(--stage-padding);
     gap: 18px;
 }
 .shelf__header, .account-section__header, .admin-toolbar {
@@ -364,26 +370,27 @@
 /* Keep the empty tracks so one recent item has the same width as four. */
 .shelf-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(auto-fill, minmax(148px, 176px));
+    gap: 10px;
+    justify-content: start;
 }
 .track-card {
     position: relative;
     overflow: clip;
     min-inline-size: 0;
     cursor: pointer;
-    padding: 10px;
-    border: 1px solid var(--md-border-subtle);
-    background: var(--raised);
-    border-radius: 16px;
-    transition: var(--state-transition), transform var(--duration-sm) var(--ease-spring-spatial);
+    padding: 6px;
+    border: none;
+    background: transparent;
+    border-radius: var(--radius-md);
+    /* The stagger animation owns transform, so lift the card independently. */
+    transition: background-color var(--duration-sm) var(--ease-standard),
+        translate var(--duration-sm) var(--ease-spring-spatial);
 }
 .track-card__cover {
     --icon-size: 36px;
     aspect-ratio: 1 / 1;
     inline-size: 100%;
-    background: var(--control);
-    box-shadow: var(--shadow-thumb);
 }
 .track-card__add, .track-card__play {
     position: absolute;
@@ -405,8 +412,9 @@
 .track-card__badges { margin-block-start: 4px; flex-wrap: nowrap; }
 .track-card__badges .badge { white-space: nowrap; overflow: hidden; }
 .track-card__badges .badge[data-kind="source"] { display: none; }
+.track-card:focus-within { background-color: var(--hover); translate: 0 -2px; }
 @media (hover: hover) and (pointer: fine) {
-    .track-card:is(:hover, :focus-within) { background-color: var(--high); transform: translateY(-2px); }
+    .track-card:hover { background-color: var(--hover); translate: 0 -2px; }
     .media-row:hover { background-color: var(--hover); }
     .track-card:not(:hover, :focus-within) .track-card__play {
         opacity: 0;
@@ -415,11 +423,9 @@
     }
     .track-card:not(:hover, :focus-within) .track-card__add { opacity: 0; pointer-events: none; }
 }
-@media (720px <= width < 1100px) {
-    .shelf-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@media (width < 720px) {
-    .shelf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+/* Shrink both tracks when two full covers and the stage insets no longer fit. */
+@container stage (width < 410px) {
+    .shelf-grid { grid-template-columns: repeat(2, minmax(0, 176px)); }
 }
 @container stage (width < 580px) {
     .track-card__play { inset-inline-end: 6px; inset-block-end: 6px; }
@@ -428,9 +434,6 @@
 }
 @media (width >= 1100px) {
     @container stage (width < 580px) {
-        .discovery-home { padding-inline: 14px; }
-        .shelf-grid { gap: 8px; }
-        .track-card { padding: 6px; }
         .track-card__add {
             --md-filled-tonal-icon-button-container-width: 32px;
             --md-filled-tonal-icon-button-container-height: 32px;
@@ -459,7 +462,6 @@
 .collection-hero__cover {
     inline-size: var(--collection-cover-size);
     border-radius: 20px;
-    box-shadow: var(--shadow-thumb);
     --icon-size: 52px;
 }
 .collection-hero__actions { display: flex; gap: 12px; margin-block-start: 16px; align-items: center; flex-wrap: wrap; }
@@ -490,8 +492,8 @@
 .track-table__header {
     color: var(--muted);
     border-radius: 0;
+    margin-block-end: var(--space-2);
 }
-.track-table__header + md-divider { margin-block-end: 8px; }
 /* A header without a separate artwork cell still starts its title in column 3. */
 .track-table__header > span:nth-child(2):nth-last-child(3) { grid-column: 3; }
 .track-table__header > span:nth-last-child(2), .media-row__duration { text-align: end; }
@@ -554,7 +556,7 @@
 /* Only the list and its capacity message scroll. */
 .queue__rev { font-family: var(--font-mono); }
 .queue-limit {
-    margin: 6px 10px;
+    margin: var(--space-2) 10px 6px;
     padding: 10px 12px;
     font: var(--type-body-sm);
     background: var(--tone);
@@ -569,7 +571,7 @@
     color: var(--muted);
     font: var(--type-body-md);
 }
-.queue-list { grid-auto-rows: max-content; padding: 10px; }
+.queue-list { grid-auto-rows: max-content; padding: var(--space-2) 10px 10px; }
 .queue-row {
     --size-row-cover: 40px;
     grid-template-columns: minmax(0, 1fr) 44px;

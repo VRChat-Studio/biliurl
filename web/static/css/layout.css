@@ -1,14 +1,20 @@
+/* Fixed drawers and toasts share the station edges even when mounted on body. */
+:root {
+    --top-inset: var(--safe-top);
+    --bottom-inset: var(--safe-bottom);
+    --bottom-offset: calc(var(--bottom-inset) + var(--shell-player-height) + var(--shell-gap));
+    --station-left: calc(var(--safe-left) + var(--shell-gutter));
+    --station-right: calc(var(--safe-right) + var(--shell-gutter));
+}
+
 /* The three workspaces scroll independently between the persistent bars. */
+body { background-color: var(--canvas); }
 .app-shell > svg[aria-hidden="true"] { position: absolute; }
 .app-shell {
-    --top-inset: calc(var(--shell-gutter) + var(--safe-top));
-    --bottom-inset: calc(var(--shell-gutter) + var(--safe-bottom));
-    --bottom-offset: calc(var(--bottom-inset) + var(--shell-player-height) + var(--shell-gap));
     display: grid;
     grid-template: var(--shell-top-height) minmax(0, 1fr) var(--shell-player-height) / minmax(0, 1fr);
-    gap: var(--shell-gap);
-    padding: var(--top-inset) max(var(--shell-gutter), env(safe-area-inset-right))
-        var(--bottom-inset) max(var(--shell-gutter), env(safe-area-inset-left));
+    row-gap: var(--shell-gap);
+    padding: var(--top-inset) var(--safe-right) var(--bottom-inset) var(--safe-left);
     min-block-size: 0;
     block-size: 100vh;
     block-size: 100dvh;
@@ -45,6 +51,7 @@
     grid-template-columns: var(--shell-library-width) minmax(0, 1fr) var(--shell-playback-width);
     grid-template-rows: minmax(0, 1fr);
     gap: var(--shell-gap);
+    margin-inline: var(--shell-gutter);
     min-block-size: 0;
     transition: grid-template-columns var(--duration-panel) var(--ease-emphasized);
 }
@@ -126,16 +133,16 @@
     .library-pane, .playback-pane {
         position: fixed;
         z-index: 18;
-        max-inline-size: calc(100% - 2 * var(--shell-gutter));
+        max-inline-size: calc(100% - var(--station-left) - var(--station-right));
         inset-block: calc(var(--top-inset) + var(--shell-top-height) + var(--shell-gap)) var(--bottom-offset);
         transition: transform var(--duration-panel) var(--ease-emphasized-decel),
             visibility 0s;
     }
     .library-pane {
-        inset-inline-start: max(var(--shell-gutter), env(safe-area-inset-left));
+        inset-inline-start: var(--station-left);
         inline-size: var(--shell-library-width);
     }
-    .playback-pane { inset-inline-end: max(var(--shell-gutter), env(safe-area-inset-right)); }
+    .playback-pane { inset-inline-end: var(--station-right); }
     .library-pane[inert], .playback-pane[inert] {
         visibility: hidden;
         transition-delay: 0s, var(--duration-panel);
@@ -169,7 +176,7 @@
     [data-search-open="true"] .top-bar { grid-template-rows: 54px 54px; align-content: center; }
     [data-search-open="true"] .global-search { display: flex; grid-area: 2 / 1 / 3 / -1; }
     [data-search-open="true"] .top-bar__actions { grid-area: 1 / 2; }
-    .library-pane { inline-size: min(320px, 100% - 2 * var(--shell-gutter)); }
+    .library-pane { inline-size: 320px; }
 
     /* Reflow the same seven controls below the title. Keep both drawers accessible. */
     .player-bar {
@@ -208,5 +215,5 @@
     .player-bar { grid-template-columns: 0 minmax(0, 1fr) auto; padding: 0; }
     .player-bar__end { grid-area: 1 / 3 / 4 / 4; flex-direction: column; }
     .player-bar__body, .player-bar__status { grid-column-end: 3; }
-    .app-shell { --shell-player-height: 92px; }
+    :root { --shell-player-height: 92px; }
 }
