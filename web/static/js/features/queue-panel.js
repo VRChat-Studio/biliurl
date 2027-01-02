@@ -231,7 +231,6 @@ export function createFeature(ctx) {
                 </div>
                 <span class="badge queue__rev" data-queue-rev data-numeric>rev 0</span>
             </header>
-            <md-divider></md-divider>
             <div class="pane-scroll queue__scroll">
                 <div class="queue-limit" data-queue-limit role="status" hidden inert></div>
                 <ol class="queue-list" data-queue-list data-slot="queue-list" aria-label="同步队列曲目"></ol>

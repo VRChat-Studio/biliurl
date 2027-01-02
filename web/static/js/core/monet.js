@@ -74,6 +74,44 @@ function hsl(h, s, l, a = 1) {
     return a >= 1 ? `hsl(${hh} ${ss}% ${ll}%)` : `hsl(${hh} ${ss}% ${ll}% / ${a})`;
 }
 
+// HSL and OKLCH have different hue angles. Convert hsl(h 100% 50%) via linear sRGB to OKLab.
+function oklchHue(h) {
+    const channel = offset => {
+        const k = (h / 60 + offset) % 6;
+        const c = clamp(Math.abs(k - 3) - 1, 0, 1);
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    const r = channel(0), g = channel(4), b = channel(2);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const labA = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+    const labB = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+    return wrapHue(Math.atan2(labB, labA) * 180 / Math.PI);
+}
+
+function surfaceTokens(h, dark) {
+    const hue = oklchHue(h);
+    const canvasChroma = dark ? 0.006 : 0.011;
+    const panelChroma = dark ? 0.014 : 0.0045;
+    const tone = (lightness, chroma = panelChroma, alpha = 1) =>
+        `oklch(${lightness}% ${chroma} ${hue}${alpha === 1 ? '' : ` / ${alpha}`})`;
+
+    // The panel uses container in dark mode and lowest in light mode, about 5 L points above the canvas.
+    const lowest = dark ? 13 : 99;
+    const container = dark ? 19.6 : 95.5;
+    return {
+        '--md-sys-color-surface': tone(dark ? 14.6 : 94.1, canvasChroma),
+        '--md-sys-color-surface-container-lowest': tone(lowest),
+        '--md-sys-color-surface-container-low': tone(dark ? 17 : 97),
+        '--md-sys-color-surface-container': tone(container),
+        '--md-sys-color-surface-container-high': tone(dark ? 24 : 92),
+        '--md-sys-color-surface-container-highest': tone(dark ? 28 : 89),
+        '--frosted-high': tone(dark ? container : lowest, panelChroma, dark ? 0.92 : 0.94),
+        '--frosted-border': 'transparent',
+    };
+}
+
 /**
  * Extract a Material You seed { primaryHue, chroma, secondaryHue, tertiaryHue, monochrome }
  * from an already-loaded HTMLImageElement.
@@ -184,20 +222,13 @@ function buildTokens(seed, dark) {
             '--md-sys-color-on-tertiary': hsl(h3, 55 * k, 17),
             '--md-sys-color-tertiary-container': hsl(h3, 44 * k, 28),
             '--md-sys-color-on-tertiary-container': hsl(h3, 75 * k, 90),
-            '--md-sys-color-surface': hsl(h, 20 * k, 6.5),
-            '--md-sys-color-surface-container-lowest': hsl(h, 18 * k, 5.2),
-            '--md-sys-color-surface-container-low': hsl(h, 21 * k, 10.2),
-            '--md-sys-color-surface-container': hsl(h, 21 * k, 13.5),
-            '--md-sys-color-surface-container-high': hsl(h, 23 * k, 16.2),
-            '--md-sys-color-surface-container-highest': hsl(h, 24 * k, 20.8),
+            ...surfaceTokens(h, dark),
             '--md-sys-color-on-surface': hsl(h, 16 * k, 92),
             '--md-sys-color-on-surface-variant': hsl(h, 14 * k, 68),
             '--md-sys-color-inverse-primary': hsl(h, 52 * k, 46),
-            '--frosted-high': hsl(h, 24 * k, 18, 0.66),
-            '--frosted-border': hsl(h, 45 * k, 82, 0.12),
-            '--monet-glow-1': hsl(h, 82 * k, 56, 0.34),
-            '--monet-glow-2': hsl(h2, 76 * k, 52, 0.25),
-            '--monet-glow-3': hsl(h3, 72 * k, 60, 0.20),
+            '--monet-glow-1': hsl(h, 82 * k, 56, 0.12),
+            '--monet-glow-2': hsl(h2, 76 * k, 52, 0.08),
+            '--monet-glow-3': hsl(h3, 72 * k, 60, 0.05),
         };
     }
 
@@ -214,20 +245,13 @@ function buildTokens(seed, dark) {
         '--md-sys-color-on-tertiary': '#FFFFFF',
         '--md-sys-color-tertiary-container': hsl(h3, 66 * k, 88),
         '--md-sys-color-on-tertiary-container': hsl(h3, 60 * k, 17),
-        '--md-sys-color-surface': hsl(h, 34 * k, 96.5),
-        '--md-sys-color-surface-container-lowest': hsl(h, 40 * k, 99),
-        '--md-sys-color-surface-container-low': hsl(h, 36 * k, 98.5),
-        '--md-sys-color-surface-container': hsl(h, 30 * k, 94),
-        '--md-sys-color-surface-container-high': hsl(h, 30 * k, 91),
-        '--md-sys-color-surface-container-highest': hsl(h, 28 * k, 86.5),
+        ...surfaceTokens(h, dark),
         '--md-sys-color-on-surface': hsl(h, 16 * k, 12),
         '--md-sys-color-on-surface-variant': hsl(h, 12 * k, 37),
         '--md-sys-color-inverse-primary': hsl(h, 76 * k, 81),
-        '--frosted-high': hsl(h, 34 * k, 91, 0.74),
-        '--frosted-border': hsl(h, 48 * k, 42, 0.14),
-        '--monet-glow-1': hsl(h, 80 * k, 64, 0.28),
-        '--monet-glow-2': hsl(h2, 74 * k, 62, 0.22),
-        '--monet-glow-3': hsl(h3, 70 * k, 68, 0.18),
+        '--monet-glow-1': hsl(h, 80 * k, 64, 0.10),
+        '--monet-glow-2': hsl(h2, 74 * k, 62, 0.07),
+        '--monet-glow-3': hsl(h3, 70 * k, 68, 0.04),
     };
 }
 
@@ -285,16 +309,19 @@ export function createMonetController({ doc, signal }) {
         applySeed(null);
     }, { once: true });
 
+    async function reset() {
+        currentKey = '';
+        generation++;
+        applySeed(null);
+    }
+
     async function update({ key, candidates = [] }) {
-        if (!key || !candidates.length) {
-            currentKey = '';
-            generation++;
-            applySeed(null);
-            return;
-        }
+        if (signal?.aborted) return;
+        if (!key || !candidates.length) return reset();
         if (key === currentKey) return;
         currentKey = key;
         const token = ++generation;
+        const isCurrent = () => !signal?.aborted && token === generation;
 
         if (cache.has(key)) {
             applySeed(cache.get(key));
@@ -305,7 +332,7 @@ export function createMonetController({ doc, signal }) {
             if (!url) continue;
             try {
                 const img = await loadSampleImage(url);
-                if (signal?.aborted || token !== generation) return;
+                if (!isCurrent()) return;
                 const seed = extractSeedFromImage(img);
                 if (seed) {
                     if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value);
@@ -314,10 +341,12 @@ export function createMonetController({ doc, signal }) {
                     return;
                 }
             } catch {
+                if (!isCurrent()) return;
                 // Try the next candidate (e.g., cover slot -> /play/vrc/cover fallback).
             }
         }
+        if (isCurrent()) return reset();
     }
 
-    return { update, reset: () => update({ key: '', candidates: [] }) };
+    return { update, reset };
 }

@@ -306,7 +306,6 @@ export function createFeature(ctx) {
         return `${heading}
             <section class="track-table">
                 <header class="track-table__header" aria-hidden="true"><span>#</span><span>${s.biliVideo ? '分P 选集' : '标题'}</span><span>时长</span><span></span></header>
-                <md-divider></md-divider>
                 <ol class="media-list${s.biliVideo ? ' episode-list' : ''}">${visibleItems.map(row).join('')}</ol>
             </section>`;
     }
@@ -472,7 +471,6 @@ export function createFeature(ctx) {
                     <md-text-button data-action="clear" hidden>返回主页</md-text-button>
                 </div>
             </header>
-            <md-divider></md-divider>
             <div class="pane-scroll stage__body">
                 <div class="discovery-home">
                     <section class="home-shelf shelf" data-slot="recent-tracks"></section>

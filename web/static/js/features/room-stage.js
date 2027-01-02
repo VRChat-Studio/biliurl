@@ -238,7 +238,6 @@ export function createFeature(ctx) {
             <h2 class="pane-header__title">房间控制台</h2>
             <span class="badge room-sync-badge" data-sync data-slot="sync-status" role="status"></span>
           </header>
-          <md-divider></md-divider>
           <div class="pane-scroll room-pane__body">
             <div class="room-setup" data-slot="room-setup">
               <p class="room-setup__description">在 VRChat 中输入 4 位房间号即可同步队列。直接点歌也会自动申请房间。</p>
